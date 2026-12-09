@@ -5,7 +5,7 @@ export const hardness: Record<Cell, number> = { empty: 0, dirt: 1, sand: 1, wood
 
 export const defaultLab: LabSettings = { seed: 1, density: 0.5 };
 
-function mulberry32(seed: number): () => number {
+export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
