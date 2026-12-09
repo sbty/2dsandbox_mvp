@@ -6,7 +6,6 @@
 build/
 dist/
 node_modules/
-wiki/
 [Bb]in/
 [Oo]bj/
 *.log
