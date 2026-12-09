@@ -1,6 +1,7 @@
 import { canCraft, craft, recipes } from './crafting';
 import { ignite, isTerrain, stepFluids } from './fluids';
 import { clearTerrain, defaultLab, generateTerrain, hardness, mulberry32, spawnPoint } from './lab';
+import { playerBody } from './model';
 import type { Cell, EffectKind, Enemy, GameInput, GameState, Inventory, LabSettings, Particle, ParticleKind, Projectile } from './model';
 import { defaultShotgunBuild, shotgunStats, type ShotgunStats } from './shotgun';
 import { defaultSlots, weapons } from './weapons';
@@ -11,6 +12,7 @@ const gravity = 0.055;
 const jumpVelocity = -0.72;
 /** the player walks up bumps this many cells high */
 const stepHeight = 4;
+const playerCollision = { groundProbe: 0.05, verticalStepsPerCell: 2, contactIterations: 16 };
 /** projectiles leave from the player's chest, this far above the feet */
 const chestHeight = 12;
 /** in water: share of gravity felt, drag on vertical speed, and swim stroke strength (of a jump) */
@@ -141,16 +143,16 @@ function isSolid(game: GameState, x: number, y: number): boolean {
 
 /** whether a body rectangle anchored at foot (x, y) overlaps any solid terrain cell */
 function rectBlocked(game: GameState, x: number, y: number, halfWidth: number, height: number): boolean {
-  const left = Math.floor(x - halfWidth);
-  const right = Math.floor(x + halfWidth);
-  const bottom = Math.floor(y + 0.95);
-  const top = bottom - height + 1;
-  for (let cy = top; cy <= bottom; cy++) {
-    for (let cx = left; cx <= right; cx++) {
+  for (let cy = Math.floor(y + 1 - height); cy < Math.ceil(y + 1); cy++) {
+    for (let cx = Math.floor(x - halfWidth); cx < Math.ceil(x + halfWidth + 1); cx++) {
       if (isSolid(game, cx, cy)) return true;
     }
   }
   return false;
+}
+
+function bodyBlocked(game: GameState, x: number, y: number): boolean {
+  return rectBlocked(game, x, y, playerBody.halfWidth, playerBody.height);
 }
 
 function hasLineOfSight(game: GameState, x0: number, y0: number, x1: number, y1: number): boolean {
@@ -492,58 +494,65 @@ function moveProjectiles(game: GameState, random: () => number): void {
   });
 }
 
-function movePlayer(game: GameState, input: GameInput): void {
-  const scale = scaleOf(game);
-  game.player.animationTick += 1;
-  game.player.aleTicks = Math.max(0, game.player.aleTicks - 1);
-  game.player.slowTicks = Math.max(0, game.player.slowTicks - 1);
-  game.player.speed = (game.player.aleTicks > 0 ? 1.6 : 1) * (game.player.slowTicks > 0 ? game.player.slowFactor : 1);
-  if (game.player.velocityX !== 0) {
-    const nextX = game.player.x + game.player.velocityX;
-    const footY = Math.floor(game.player.y);
+function movePlayerHorizontally(game: GameState, distance: number): boolean {
+  const steps = Math.max(1, Math.ceil(Math.abs(distance)));
+  for (let s = 0; s < steps; s++) {
+    const nextX = game.player.x + distance / steps;
     let moved = false;
     for (let up = 0; up <= stepHeight; up++) {
-      if (!isSolid(game, Math.floor(nextX), footY - up)) {
+      if (!bodyBlocked(game, game.player.x, game.player.y - up) && !bodyBlocked(game, nextX, game.player.y - up)) {
         game.player.x = nextX;
         game.player.y -= up;
         moved = true;
         break;
       }
     }
-    if (!moved) game.player.velocityX = 0;
+    if (!moved) return false;
+  }
+  return true;
+}
+
+function movePlayer(game: GameState, input: GameInput): void {
+  const scale = scaleOf(game);
+  game.player.animationTick += 1;
+  game.player.aleTicks = Math.max(0, game.player.aleTicks - 1);
+  game.player.slowTicks = Math.max(0, game.player.slowTicks - 1);
+  game.player.speed = (game.player.aleTicks > 0 ? 1.6 : 1) * (game.player.slowTicks > 0 ? game.player.slowFactor : 1);
+  if (bodyBlocked(game, game.player.x, game.player.y)) respawnIfBuried(game);
+  if (game.player.velocityX !== 0) {
+    if (!movePlayerHorizontally(game, game.player.velocityX)) game.player.velocityX = 0;
     game.player.velocityX *= 0.82;
     if (Math.abs(game.player.velocityX) < 0.01) game.player.velocityX = 0;
   }
   const direction = Math.sign(input.moveX ?? 0);
   if (direction !== 0) {
     game.player.facing = direction as -1 | 1;
-    const nextX = game.player.x + direction * game.player.speed * 0.1 * scale;
-    const footY = Math.floor(game.player.y);
-    // walk up small bumps: find the lowest free cell within stepHeight above the feet
-    for (let up = 0; up <= stepHeight; up++) {
-      if (!isSolid(game, Math.floor(nextX), footY - up)) {
-        game.player.x = nextX;
-        game.player.y -= up;
-        break;
-      }
-    }
+    movePlayerHorizontally(game, direction * game.player.speed * 0.1 * scale);
   }
   const tileX = Math.floor(game.player.x);
   const tileY = Math.floor(game.player.y);
   const swimming = game.world[tileY]?.[tileX] === 'water';
-  if (input.jump && isSolid(game, tileX, tileY + 1)) game.player.velocityY = jumpVelocity * scale;
+  if (input.jump && bodyBlocked(game, game.player.x, game.player.y + playerCollision.groundProbe)) game.player.velocityY = jumpVelocity * scale;
   else if (input.jump && swimming) game.player.velocityY = jumpVelocity * scale * buoyancy.stroke;
   game.player.velocityY += gravity * scale * (swimming ? buoyancy.gravity : 1);
   if (swimming) game.player.velocityY *= buoyancy.drag;
-  const nextY = game.player.y + game.player.velocityY;
-  if (game.player.velocityY > 0 && isSolid(game, tileX, Math.floor(nextY + 0.95))) {
-    game.player.y = Math.floor(nextY + 0.95) - 1;
-    game.player.velocityY = 0;
-  } else if (game.player.velocityY < 0 && isSolid(game, tileX, Math.floor(nextY))) {
-    game.player.y = Math.floor(game.player.y);
-    game.player.velocityY = 0;
-  } else game.player.y = nextY;
-  if (isSolid(game, tileX, Math.floor(game.player.y))) respawnIfBuried(game);
+  const stepsY = Math.max(1, Math.ceil(Math.abs(game.player.velocityY) * playerCollision.verticalStepsPerCell));
+  const dy = game.player.velocityY / stepsY;
+  for (let s = 0; s < stepsY; s++) {
+    if (bodyBlocked(game, game.player.x, game.player.y + dy)) {
+      let free = 0;
+      let blocked = 1;
+      for (let i = 0; i < playerCollision.contactIterations; i++) {
+        const mid = (free + blocked) / 2;
+        if (bodyBlocked(game, game.player.x, game.player.y + dy * mid)) blocked = mid;
+        else free = mid;
+      }
+      game.player.y += dy * free;
+      game.player.velocityY = 0;
+      break;
+    }
+    game.player.y += dy;
+  }
 
   game.player.attackTicks = Math.max(0, game.player.attackTicks - 1);
   game.player.hurtTicks = Math.max(0, game.player.hurtTicks - 1);
@@ -568,9 +577,8 @@ function movePlayer(game: GameState, input: GameInput): void {
 
 /** painted over or blown into the ground: climb out to the nearest free cell above, or respawn */
 function respawnIfBuried(game: GameState): void {
-  const x = Math.floor(game.player.x);
   for (let y = Math.floor(game.player.y); y > 0; y--) {
-    if (!isSolid(game, x, y)) { game.player.y = y; game.player.velocityY = 0; return; }
+    if (!bodyBlocked(game, game.player.x, y)) { game.player.y = y; game.player.velocityY = 0; return; }
   }
   respawn(game);
 }
