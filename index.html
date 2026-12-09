@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dwarf Delver Lab</title>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Dwarf Delver Lab</h1>
+        <p>地形と武器を試す実験室。</p>
+      </header>
+      <canvas id="game" width="768" height="480" aria-label="実験室"></canvas>
+      <section class="lab" aria-label="実験室の設定">
+        <fieldset>
+          <legend>地形</legend>
+          <label>シード <input id="seed" type="number" min="1" step="1" /></label>
+          <button id="seed-random" type="button" title="ランダムなシード">乱数</button>
+          <label>密度 <input id="density" type="range" min="0.15" max="0.85" step="0.05" /> <output id="density-value"></output></label>
+          <button id="generate" type="button">生成</button>
+          <button id="clear" type="button">全消去</button>
+          <label><input id="keep-floor" type="checkbox" checked /> 床を残す</label>
+        </fieldset>
+        <fieldset>
+          <legend>ブラシ（右ドラッグで描く）</legend>
+          <label>素材
+            <select id="brush-cell">
+              <option value="empty">空気（消す）</option>
+              <option value="dirt" selected>土</option>
+              <option value="sand">砂（落ちる）</option>
+              <option value="stone">岩</option>
+              <option value="moss">苔岩</option>
+              <option value="ore">鉱石</option>
+              <option value="wood">木（燃える）</option>
+              <option value="water">水</option>
+              <option value="gas">可燃性ガス</option>
+              <option value="fire">火</option>
+            </select>
+          </label>
+          <label>太さ <input id="brush-size" type="range" min="1" max="24" step="1" value="6" /> <output id="brush-size-value">6</output></label>
+        </fieldset>
+        <fieldset>
+          <legend>武器スロット</legend>
+          <div id="slots" class="slots"></div>
+          <button id="slot-add" type="button">スロット追加</button>
+          <button id="slot-remove" type="button">スロット削除</button>
+        </fieldset>
+      </section>
+      <section class="help" aria-label="操作説明">
+        <b>移動</b> A/D・←/→　<b>ジャンプ</b> W・↑・Space　<b>武器を使う</b> 左クリック（押しっぱなしで連射）/ F　<b>武器切替</b> 1〜9・ホイール<br />
+        <b>地形を描く</b> 右ドラッグ　<b>採取</b> E　<b>酒</b> R　<b>クラフト</b> Z: 武器　X: 爆弾　C: 酒<br />
+        砂は崩れて積もり、水は流れて溜まる（水中は W で泳ぐ）。ガスは天井に溜まり、爆弾・銃・投石・火で引火する。火は水で消える。<br />
+        スロット 6〜9 の水・砂・ガス・火は左クリックで照準の位置に注ぐ。火・爆風・ガスの爆発で体力（HP 100）が減り、0 になると開始地点に戻る。
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

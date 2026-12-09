@@ -1,0 +1,219 @@
+import { aleTicks, clearLab, createGame, regenerate, updateGame } from '../src/game';
+import { clearTerrain, generateTerrain, paint, spawnPoint } from '../src/lab';
+import type { Cell, GameState } from '../src/model';
+import { describe, expect, it } from 'vitest';
+
+/** an empty lab (border only) with the player standing on a cell of dirt at (x, y) */
+function emptyLab(width: number, height: number, x: number, y: number): GameState {
+  const game = createGame(width, height);
+  clearLab(game, false);
+  game.player.x = x;
+  game.player.y = y;
+  game.world[y + 1][x] = 'dirt';
+  return game;
+}
+
+function solidShare(world: Cell[][]): number {
+  let solid = 0;
+  for (let y = 1; y < world.length - 1; y++) for (let x = 1; x < world[0].length - 1; x++) if (world[y][x] !== 'empty') solid++;
+  return solid / ((world.length - 2) * (world[0].length - 2));
+}
+
+describe('lab terrain', () => {
+  it('starts the player in an open pocket on solid ground', () => {
+    const game = createGame();
+    const x = Math.floor(game.player.x);
+    const y = Math.floor(game.player.y);
+    expect(game.world[y][x]).toBe('empty');
+    expect(game.world[y - 1][x]).toBe('empty');
+    expect(game.world[y + 1][x]).not.toBe('empty');
+  });
+
+  it('generates the same terrain for the same seed and follows the density', () => {
+    const a = createGame(200, 120, { seed: 7, density: 0.6 });
+    const b = createGame(200, 120, { seed: 7, density: 0.6 });
+    expect(a.world).toEqual(b.world);
+    expect(solidShare(a.world)).toBeGreaterThan(0.5);
+    expect(solidShare(a.world)).toBeLessThan(0.7);
+    regenerate(a, { seed: 8, density: 0.6 });
+    expect(a.world).not.toEqual(b.world);
+  });
+
+  it('places stone, sand, moss and ore, not just dirt', () => {
+    const world = Array.from({ length: 300 }, () => Array.from({ length: 400 }, (): Cell => 'empty'));
+    generateTerrain(world, { seed: 3, density: 0.6 });
+    const kinds = new Set(world.flat());
+    for (const cell of ['dirt', 'stone', 'sand', 'moss', 'ore'] as const) expect(kinds.has(cell)).toBe(true);
+  });
+
+  it('keeps a stone border around the lab', () => {
+    const game = createGame(60, 40, { seed: 2, density: 0.2 });
+    expect(game.world[0].every((cell) => cell === 'stone')).toBe(true);
+    expect(game.world.every((row) => row[0] === 'stone' && row[row.length - 1] === 'stone')).toBe(true);
+  });
+
+  it('clears everything, optionally leaving a floor', () => {
+    const world = createGame(60, 40).world;
+    clearTerrain(world, false);
+    expect(solidShare(world)).toBe(0);
+    clearTerrain(world, true);
+    expect(world[world.length - 2][10]).toBe('dirt');
+    expect(world[10][10]).toBe('empty');
+  });
+
+  it('paints a filled circle with the brush and erases with air', () => {
+    const world = createGame(40, 40).world;
+    clearTerrain(world, false);
+    paint(world, 20, 20, 3, 'sand');
+    expect(world[20][20]).toBe('sand');
+    expect(world[20][23]).toBe('sand');
+    expect(world[20][24]).toBe('empty');
+    paint(world, 20, 20, 1, 'empty');
+    expect(world[20][20]).toBe('empty');
+    paint(world, 0, 0, 3, 'dirt');
+    expect(world[0][0]).toBe('stone');
+  });
+
+  it('puts the spawn point inside the lab', () => {
+    const { x, y } = spawnPoint(createGame(8, 6).world);
+    expect(x).toBeGreaterThan(0);
+    expect(y).toBeLessThan(5);
+  });
+});
+
+describe('player', () => {
+  it('jumps from solid ground', () => {
+    const game = createGame();
+    const startY = game.player.y;
+    updateGame(game, { jump: true });
+    expect(game.player.y).toBeLessThan(startY);
+  });
+
+  it('cycles through four walk frames', () => {
+    const game = emptyLab(80, 60, 20, 20);
+    for (let x = 1; x < 79; x++) game.world[21][x] = 'dirt';
+    for (let index = 0; index < 6; index++) updateGame(game, { moveX: 1 });
+    expect(game.player.motion).toBe('walk');
+    expect(game.player.motionFrame).toBe(1);
+  });
+
+  it('walks up a small bump', () => {
+    const game = emptyLab(80, 60, 20, 20);
+    for (let x = 1; x < 79; x++) game.world[21][x] = 'dirt';
+    for (let y = 18; y <= 20; y++) for (let x = 21; x < 79; x++) game.world[y][x] = 'dirt';
+    for (let index = 0; index < 10; index++) updateGame(game, { moveX: 1 });
+    expect(game.player.x).toBeGreaterThan(21);
+    expect(game.player.y).toBeLessThan(18);
+  });
+
+  it('gathers an adjacent destructible tile into inventory', () => {
+    const game = emptyLab(8, 6, 2, 2);
+    game.world[2][3] = 'wood';
+    updateGame(game, { gather: true, aim: { x: 3, y: 2 } });
+    expect(game.world[2][3]).toBe('empty');
+    expect(game.inventory.wood).toBe(1);
+  });
+
+  it('does not gather a remote tile', () => {
+    const game = emptyLab(8, 6, 2, 2);
+    game.world[2][5] = 'wood';
+    updateGame(game, { gather: true, aim: { x: 5, y: 2 } });
+    expect(game.world[2][5]).toBe('wood');
+    expect(game.inventory.wood).toBe(0);
+  });
+
+  it('consumes ale and applies a temporary movement boost', () => {
+    const game = createGame(8, 6);
+    game.inventory.ale = 1;
+    updateGame(game, { drink: true });
+    expect(game.inventory.ale).toBe(0);
+    expect(game.player.aleTicks).toBeGreaterThan(0);
+    expect(game.player.speed).toBeGreaterThan(1);
+  });
+
+  it('keeps the ale boost for 10 seconds (600 ticks) and then wears off', () => {
+    const game = createGame(80, 60);
+    game.inventory.ale = 1;
+    updateGame(game, { drink: true });
+    expect(aleTicks).toBe(600);
+    for (let index = 0; index < 598; index++) updateGame(game, {});
+    expect(game.player.speed).toBeGreaterThan(1);
+    for (let index = 0; index < 2; index++) updateGame(game, {});
+    expect(game.player.speed).toBe(1);
+  });
+});
+
+describe('weapon slots', () => {
+  it('selects slots by number and wraps around with the wheel', () => {
+    const game = createGame(80, 60);
+    updateGame(game, { selectSlot: 3 });
+    expect(game.activeSlot).toBe(3);
+    updateGame(game, { selectSlot: 0 });
+    updateGame(game, { cycleSlot: -1 });
+    expect(game.activeSlot).toBe(game.slots.length - 1);
+    updateGame(game, { selectSlot: 99 });
+    expect(game.activeSlot).toBe(game.slots.length - 1);
+  });
+
+  it('digs a circle with the pickaxe but cannot break stone', () => {
+    const game = emptyLab(80, 60, 20, 20);
+    game.slots[0] = 'pickaxe';
+    // reach is 3 cells in a 60-cell-high world (it scales with world height)
+    for (let y = 15; y <= 25; y++) for (let x = 21; x <= 30; x++) game.world[y][x] = 'dirt';
+    game.world[20][25] = 'stone';
+    updateGame(game, { use: true, aim: { x: 23, y: 20 } });
+    expect(game.world[20][23]).toBe('empty');
+    expect(game.world[18][22]).toBe('empty');
+    expect(game.world[20][25]).toBe('stone');
+    expect(game.player.motion).toBe('attack');
+  });
+
+  it('does nothing when the melee target is out of reach', () => {
+    const game = emptyLab(200, 60, 20, 20);
+    game.slots[0] = 'hammer';
+    game.world[20][150] = 'dirt';
+    updateGame(game, { use: true, aim: { x: 150, y: 20 } });
+    expect(game.world[20][150]).toBe('dirt');
+  });
+
+  it('waits for the cooldown before using a weapon again', () => {
+    const game = emptyLab(80, 60, 20, 20);
+    game.slots[0] = 'pickaxe';
+    game.world[20][24] = 'dirt';
+    updateGame(game, { use: true, aim: { x: 30, y: 20 } });
+    updateGame(game, { use: true, aim: { x: 24, y: 20 } });
+    expect(game.world[20][24]).toBe('dirt');
+  });
+
+  it('fires a bullet that breaks terrain where it hits', () => {
+    const game = emptyLab(200, 60, 20, 30);
+    game.slots[0] = 'gun';
+    for (let y = 1; y < 59; y++) game.world[y][120] = 'stone';
+    updateGame(game, { use: true, aim: { x: 120, y: 18 } });
+    expect(game.projectiles).toHaveLength(1);
+    for (let index = 0; index < 30; index++) updateGame(game, {});
+    expect(game.projectiles).toHaveLength(0);
+    expect(game.world[18][120]).toBe('empty');
+  });
+
+  it('throws a bomb that blows a large hole', () => {
+    const game = emptyLab(200, 80, 20, 60);
+    game.slots[0] = 'bomb';
+    for (let y = 1; y < 79; y++) for (let x = 60; x < 199; x++) game.world[y][x] = 'stone';
+    updateGame(game, { use: true, aim: { x: 60, y: 48 } });
+    for (let index = 0; index < 60 && game.projectiles.length > 0; index++) updateGame(game, {});
+    expect(game.projectiles).toHaveLength(0);
+    expect(game.effects.some((effect) => effect.kind === 'explode')).toBe(true);
+    const broken = game.world.flat().filter((cell, i) => cell === 'empty' && i % 200 >= 60).length;
+    expect(broken).toBeGreaterThan(200);
+  });
+
+  it('does nothing with an empty slot', () => {
+    const game = emptyLab(80, 60, 20, 20);
+    game.slots[0] = null;
+    game.world[20][22] = 'dirt';
+    updateGame(game, { use: true, aim: { x: 22, y: 20 } });
+    expect(game.world[20][22]).toBe('dirt');
+    expect(game.projectiles).toHaveLength(0);
+  });
+});
