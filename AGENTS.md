@@ -48,6 +48,12 @@ npm run build
    - エージェントのブラウザペインが非表示だと `requestAnimationFrame` が止まり、ゲームが進まない。動きを確かめるときは、`main.ts` にフレームを手で進める一時的なフックを入れ、確認後に必ず消す（`grep labStep src/main.ts` が 0 件になること）。
    - 右ドラッグ（ブラシ）はクリック操作では再現できないので、合成した `MouseEvent` で確かめる。
 
+## タスクとエージェント運用
+
+- Codex / Antigravity / Muse の役割分担、ブランチ命名、PRの書き方は `tasks/README.md` に従う。
+- 個別作業は `tasks/task-*.md` を読んでから着手する。背景・受け入れ条件・検証方法・主に触るファイルが書かれている。
+- `tasks/plan.md` と `tasks/todo.md` は初期試作時の記録で古い。現在の作業指示として使わない。
+
 ## 決まり
 
 - ルールを変えたら `docs/SPEC.md` の Core Rules も直す。
