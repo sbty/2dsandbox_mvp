@@ -1,4 +1,4 @@
-import { aleTicks, clearLab, createGame, regenerate, updateGame } from '../src/game';
+import { aleTicks, clearLab, createGame, damageBlink, regenerate, updateGame } from '../src/game';
 import { clearTerrain, generateTerrain, paint, spawnPoint } from '../src/lab';
 import type { Cell, GameState } from '../src/model';
 import { describe, expect, it } from 'vitest';
@@ -82,6 +82,31 @@ describe('lab terrain', () => {
 });
 
 describe('player', () => {
+  it('blinks after taking fire damage and stops after the blink duration', () => {
+    const game = emptyLab(80, 80, 30, 50);
+    game.world[51][30] = 'stone';
+    expect(game.player.blinkTicks).toBe(0);
+    game.world[50][30] = 'fire';
+    updateGame(game, {});
+    expect(game.player.health).toBeLessThan(100);
+    expect(game.player.blinkTicks).toBeGreaterThan(0);
+    expect(game.player.blinkTicks).toBeLessThanOrEqual(damageBlink.durationTicks);
+    // leave the fire: the blink runs out on its own
+    game.world[50][30] = 'empty';
+    for (let i = 0; i < damageBlink.durationTicks + 1; i++) updateGame(game, {});
+    expect(game.player.blinkTicks).toBe(0);
+  });
+
+  it('keeps blinking while damage keeps coming (no invincibility window)', () => {
+    const game = emptyLab(80, 80, 30, 50);
+    game.world[51][30] = 'stone';
+    const before = game.player.health;
+    // a lone fire cell burns out, so keep re-lighting it to simulate continuous damage
+    for (let i = 0; i < damageBlink.durationTicks + 10; i++) { game.world[50][30] = 'fire'; updateGame(game, {}); }
+    expect(game.player.blinkTicks).toBeGreaterThan(0);
+    expect(game.player.health).toBeLessThan(before - 1);
+  });
+
   it('jumps from solid ground', () => {
     const game = createGame();
     const startY = game.player.y;

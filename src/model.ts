@@ -41,6 +41,8 @@ export interface Player {
   health: number;
   /** ticks left of the hurt pose after taking damage */
   hurtTicks: number;
+  /** ticks left of the damage blink (visual only for now; a future invincibility window can key off this) */
+  blinkTicks: number;
   /** ticks left of the post-shot handling slowdown, and its speed multiplier */
   slowTicks: number;
   slowFactor: number;
