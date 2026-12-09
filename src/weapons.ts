@@ -24,6 +24,8 @@ export const weapons: Record<WeaponId, WeaponSpec> = {
   hammer: { name: 'ハンマー', kind: 'melee', cooldown: 18, reach: 2.5, radius: 4, power: 3, speed: 0, gravity: 0 },
   bomb: { name: '爆弾', kind: 'projectile', cooldown: 40, reach: 0, radius: 14, power: 3, speed: 4, gravity: 0.12 },
   gun: { name: '銃', kind: 'projectile', cooldown: 6, reach: 0, radius: 1, power: 3, speed: 9, gravity: 0 },
+  // the shotgun's real numbers come from its parts (shotgun.ts); this row is the slot's label and fallback
+  shotgun: { name: 'ショットガン', kind: 'projectile', cooldown: 42, reach: 0, radius: 1, power: 2, speed: 8.5, gravity: 0.03 },
   sling: { name: '投石', kind: 'projectile', cooldown: 16, reach: 0, radius: 2, power: 2, speed: 5, gravity: 0.1 },
   water: { name: '水', kind: 'place', cell: 'water', cooldown: 2, reach: 6, radius: 3, power: 0, speed: 0, gravity: 0 },
   sand: { name: '砂', kind: 'place', cell: 'sand', cooldown: 2, reach: 6, radius: 3, power: 0, speed: 0, gravity: 0 },
@@ -33,4 +35,4 @@ export const weapons: Record<WeaponId, WeaponSpec> = {
 
 export const weaponIds = Object.keys(weapons) as WeaponId[];
 export const maxSlots = 9;
-export const defaultSlots: Array<WeaponId | null> = ['pickaxe', 'hammer', 'bomb', 'gun', 'sling', 'water', 'sand', 'gas', 'fire'];
+export const defaultSlots: Array<WeaponId | null> = ['pickaxe', 'hammer', 'bomb', 'gun', 'shotgun', 'water', 'sand', 'gas', 'fire'];

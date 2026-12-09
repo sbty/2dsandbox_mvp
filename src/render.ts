@@ -1,6 +1,7 @@
 import type { Cell, Effect, GameState, Particle, PlayerMotion, Projectile, WeaponId } from './model';
 import { effectTicks, inReach, maxHealth } from './game';
 import { isTerrain } from './fluids';
+import { shotgunStats } from './shotgun';
 import { weapons } from './weapons';
 import playerUrl from './assets/game/player.png';
 import effectsUrl from './assets/game/world_effects.png';
@@ -223,6 +224,8 @@ function buildLight(game: GameState, cameraX: number, width: number, height: num
   for (const effect of game.effects) {
     if (effect.kind === 'explode') {
       addSource(effect.x - cameraX, effect.y, lighting.explosion.color, lighting.explosion.intensity * (1 - effect.age / effectTicks.explode));
+    } else if (effect.kind === 'flash') {
+      addSource(effect.x - cameraX, effect.y, lighting.explosion.color, 1.15 * (1 - effect.age / effectTicks.flash));
     }
   }
   for (const shot of game.projectiles) addSource(shot.x - cameraX, shot.y, lighting.projectile.color, lighting.projectile.intensity);
@@ -299,11 +302,17 @@ function drawGlow(ctx: CanvasRenderingContext2D, game: GameState, cameraX: numbe
   ctx.globalAlpha = 0.65;
   ctx.drawImage(glowSprite, game.player.x - cameraX - lanternR, game.player.y - 12 - lanternR, lanternR * 2, lanternR * 2);
   for (const effect of game.effects) {
-    if (effect.kind !== 'explode') continue;
-    const t = 1 - effect.age / effectTicks.explode;
-    const radius = 90 * (1.2 - 0.4 * t);
-    ctx.globalAlpha = 0.85 * t;
-    ctx.drawImage(glowSprite, effect.x - cameraX - radius, effect.y - radius, radius * 2, radius * 2);
+    if (effect.kind === 'explode') {
+      const t = 1 - effect.age / effectTicks.explode;
+      const radius = 90 * (1.2 - 0.4 * t);
+      ctx.globalAlpha = 0.85 * t;
+      ctx.drawImage(glowSprite, effect.x - cameraX - radius, effect.y - radius, radius * 2, radius * 2);
+    } else if (effect.kind === 'flash') {
+      const t = 1 - effect.age / effectTicks.flash;
+      const radius = 58;
+      ctx.globalAlpha = 0.75 * t;
+      ctx.drawImage(glowSprite, effect.x - cameraX - radius, effect.y - radius, radius * 2, radius * 2);
+    }
   }
   ctx.restore();
 }
@@ -488,6 +497,7 @@ function drawEffectCell(ctx: CanvasRenderingContext2D, frame: number, x: number,
 function drawEffects(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
   if (!ready(sheets.effects)) return;
   for (const effect of game.effects) {
+    if (effect.kind === 'flash') continue;
     const t = effect.age / effectTicks[effect.kind];
     const rise = effect.kind === 'pickup' ? Math.floor(effect.age * 0.5) : effect.kind === 'dig' ? Math.floor(effect.age * 0.3) : 0;
     ctx.globalAlpha = effect.kind === 'explode' ? 1 : 1 - t * t;
@@ -501,7 +511,17 @@ function drawProjectiles(ctx: CanvasRenderingContext2D, shots: Projectile[], cam
   for (const shot of shots) {
     const x = Math.floor(shot.x - cameraX);
     const y = Math.floor(shot.y);
-    if (shot.weapon === 'gun' && ready(sheets.bullet)) {
+    if (shot.weapon === 'shotgun') {
+      // a bright streak along the flight, hotter when incendiary
+      ctx.strokeStyle = shot.incendiary ? '#ff9a3a' : '#ffd84a';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x - shot.vx * 0.7, y - shot.vy * 0.7);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+      ctx.fillStyle = '#fff3c8';
+      ctx.fillRect(x, y, 1, 1);
+    } else if (shot.weapon === 'gun' && ready(sheets.bullet)) {
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(Math.atan2(shot.vy, shot.vx));
@@ -556,6 +576,7 @@ function drawWeaponIcon(ctx: CanvasRenderingContext2D, id: WeaponId, x: number, 
   else if (id === 'hammer') { px('#8a5a32', [[7, 6, 1, 8]]); px('#a9aeb8', [[4, 3, 7, 3]]); px('#d6dae2', [[4, 3, 7, 1]]); }
   else if (id === 'bomb') { px('#2a2420', [[5, 6, 6, 6], [6, 5, 4, 8], [4, 7, 8, 4]]); px('#ffd84a', [[10, 3]]); px('#8a7a50', [[9, 4]]); }
   else if (id === 'gun' && ready(sheets.bullet)) { px('#5a5f6a', [[3, 6, 9, 3], [4, 9, 3, 4]]); px('#ffd84a', [[13, 7]]); }
+  else if (id === 'shotgun') { px('#8a5a32', [[1, 8, 4, 3], [4, 9, 3, 2]]); px('#5a5f6a', [[5, 6, 10, 2]]); px('#a9aeb8', [[5, 6, 10, 1]]); px('#ffd84a', [[15, 6]]); }
   else if (id === 'sling' && ready(sheets.stone)) ctx.drawImage(sheets.stone, 0, 0, shotCell, shotCell, x + 4, y + 4, shotCell, shotCell);
   else if (id === 'water') { px('#3a78c8', [[6, 6, 4, 6], [5, 8, 6, 3], [7, 4, 2, 2]]); px('#a6dcff', [[6, 7]]); }
   else if (id === 'sand') { px('#a8823e', [[3, 10, 10, 3], [5, 8, 6, 2], [7, 6, 2, 2]]); px('#d4b272', [[7, 6], [5, 8]]); }
@@ -601,7 +622,7 @@ function drawSlots(ctx: CanvasRenderingContext2D, game: GameState): void {
   });
   if (game.cooldown > 0) {
     const id = game.slots[game.activeSlot];
-    const full = id ? weapons[id].cooldown : 1;
+    const full = id === 'shotgun' ? shotgunStats(game.shotgun).cooldown : id ? weapons[id].cooldown : 1;
     ctx.fillStyle = '#ffd84a';
     ctx.fillRect(left + game.activeSlot * (size + gap), top + size + 1, Math.ceil((size * game.cooldown) / full), 1);
   }
