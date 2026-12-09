@@ -1,5 +1,5 @@
 import type { Cell, Effect, EnemyMotion, GameState, Particle, PlayerMotion, Projectile, WeaponId } from './model';
-import { effectTicks, inReach, maxHealth } from './game';
+import { damageBlink, effectTicks, inReach, maxHealth } from './game';
 import { isTerrain } from './fluids';
 import { shotgunStats } from './shotgun';
 import { weapons } from './weapons';
@@ -510,6 +510,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, game: GameState, cameraX: num
   const sx = (frame % 4) * playerCell.w;
   const sy = Math.floor(frame / 4) * playerCell.h;
   ctx.save();
+  // damage blink: fade the sprite in and out while blinkTicks runs (phase from animationTick so continuous fire damage keeps blinking)
+  if (game.player.blinkTicks > 0 && Math.floor(game.player.animationTick / damageBlink.intervalTicks) % 2 === 1) ctx.globalAlpha = 0.2;
   ctx.translate(x, 0);
   if (game.player.facing < 0) ctx.scale(-1, 1);
   ctx.drawImage(sheets.player, sx, sy, playerCell.w, playerCell.h, -playerCell.w / 2, y, playerCell.w, playerCell.h);

@@ -20,6 +20,8 @@ const buoyancy = { gravity: 0.25, drag: 0.9, stroke: 0.5 };
 export const maxHealth = 100;
 /** damage per tick while touching fire, and the most a blast can deal right at its centre (falls off to 0 at twice its radius) */
 const damage = { fire: 0.4, bomb: 45, gasBlast: 12 };
+/** damage blink: how long the player sprite blinks after taking damage, and the on/off interval (60 ticks = 1 second) */
+export const damageBlink = { durationTicks: 30, intervalTicks: 4 };
 const gasBlastRadius = 3;
 /** embers drifting up from fire: spawn chance per sampled fire cell, and the particle cap */
 const emberSpawnChance = 0.2;
@@ -63,7 +65,7 @@ export function createGame(width = 768, height = 480, settings: LabSettings = de
   const spawn = spawnPoint(world);
   const game: GameState = {
     world,
-    player: { x: spawn.x, y: spawn.y, velocityX: 0, velocityY: 0, facing: 1, motion: 'idle', motionFrame: 0, animationTick: 0, attackTicks: 0, speed: 1, aleTicks: 0, weaponLevel: 0, health: maxHealth, hurtTicks: 0, slowTicks: 0, slowFactor: 1 },
+    player: { x: spawn.x, y: spawn.y, velocityX: 0, velocityY: 0, facing: 1, motion: 'idle', motionFrame: 0, animationTick: 0, attackTicks: 0, speed: 1, aleTicks: 0, weaponLevel: 0, health: maxHealth, hurtTicks: 0, blinkTicks: 0, slowTicks: 0, slowFactor: 1 },
     enemies: [], nextEnemyId: 1,
     inventory: initialInventory(), particles: [], effects: [], projectiles: [],
     slots: [...defaultSlots], activeSlot: 0, cooldown: 0, shotgun: defaultShotgunBuild(), burst: null, lab: { ...settings }, tick: 0,
@@ -77,6 +79,7 @@ function hurt(game: GameState, amount: number): void {
   if (amount <= 0) return;
   game.player.health = Math.max(0, game.player.health - amount);
   game.player.hurtTicks = Math.max(game.player.hurtTicks, 10);
+  game.player.blinkTicks = damageBlink.durationTicks;
   if (game.player.health > 0) return;
   respawn(game);
   game.player.health = maxHealth;
@@ -108,6 +111,7 @@ function respawn(game: GameState): void {
   game.player.y = spawn.y;
   game.player.velocityX = 0;
   game.player.velocityY = 0;
+  game.player.blinkTicks = 0;
   game.projectiles = [];
   game.burst = null;
   for (const enemy of game.enemies) enemy.attackCooldown = Math.max(enemy.attackCooldown, 30);
@@ -552,6 +556,7 @@ function movePlayer(game: GameState, input: GameInput): void {
 
   game.player.attackTicks = Math.max(0, game.player.attackTicks - 1);
   game.player.hurtTicks = Math.max(0, game.player.hurtTicks - 1);
+  game.player.blinkTicks = Math.max(0, game.player.blinkTicks - 1);
   if (game.player.hurtTicks > 0) {
     game.player.motion = 'hurt';
     game.player.motionFrame = 0;
