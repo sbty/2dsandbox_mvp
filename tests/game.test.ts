@@ -82,6 +82,61 @@ describe('lab terrain', () => {
 });
 
 describe('player', () => {
+  it('stops its head at a thin ceiling even at high speed', () => {
+    const game = emptyLab(80, 80, 30, 50);
+    for (let x = 25; x <= 35; x++) game.world[25][x] = 'stone';
+    game.player.velocityY = -12;
+    updateGame(game, {});
+    expect(game.player.y).toBeGreaterThanOrEqual(45);
+    expect(game.player.velocityY).toBe(0);
+  });
+
+  it('lands on a narrow floor under the side of its body', () => {
+    const game = emptyLab(80, 80, 30, 40);
+    game.world[41][30] = 'empty';
+    game.world[50][33] = 'stone';
+    game.player.velocityY = 15;
+    updateGame(game, {});
+    expect(game.player.y).toBeLessThan(50);
+    expect(game.player.velocityY).toBe(0);
+  });
+
+  it('stops its side against a wall', () => {
+    const game = emptyLab(80, 80, 30, 50);
+    for (let y = 30; y <= 50; y++) game.world[y][34] = 'stone';
+    for (let i = 0; i < 15; i++) updateGame(game, { moveX: 1 });
+    expect(game.player.x).toBeLessThanOrEqual(31);
+  });
+
+  it('does not pass through a thin wall under recoil', () => {
+    const game = emptyLab(80, 80, 30, 50);
+    for (let y = 30; y <= 50; y++) game.world[y][38] = 'stone';
+    game.player.velocityX = 12;
+    updateGame(game, {});
+    expect(game.player.x).toBeLessThanOrEqual(34.01);
+    expect(game.player.velocityX).toBe(0);
+  });
+
+  it('cannot climb a step when the ceiling leaves no headroom', () => {
+    const game = emptyLab(80, 80, 30, 50);
+    for (let x = 1; x < 79; x++) game.world[51][x] = 'stone';
+    for (let y = 47; y <= 50; y++) game.world[y][34] = 'stone';
+    for (let x = 26; x <= 40; x++) game.world[30][x] = 'stone';
+    for (let i = 0; i < 20; i++) updateGame(game, { moveX: 1 });
+    expect(game.player.x).toBeLessThanOrEqual(30.01);
+    expect(game.player.y).toBeGreaterThan(49);
+  });
+
+  it('jumps again after landing on a floor', () => {
+    const game = emptyLab(80, 80, 30, 40);
+    game.world[41][30] = 'empty';
+    for (let x = 25; x <= 35; x++) game.world[50][x] = 'stone';
+    game.player.velocityY = 8;
+    for (let i = 0; i < 3; i++) updateGame(game, {});
+    const landed = game.player.y;
+    updateGame(game, { jump: true });
+    expect(game.player.y).toBeLessThan(landed);
+  });
   it('jumps from solid ground', () => {
     const game = createGame();
     const startY = game.player.y;
@@ -98,12 +153,12 @@ describe('player', () => {
   });
 
   it('walks up a small bump', () => {
-    const game = emptyLab(80, 60, 20, 20);
-    for (let x = 1; x < 79; x++) game.world[21][x] = 'dirt';
-    for (let y = 18; y <= 20; y++) for (let x = 21; x < 79; x++) game.world[y][x] = 'dirt';
-    for (let index = 0; index < 10; index++) updateGame(game, { moveX: 1 });
+    const game = emptyLab(80, 60, 20, 40);
+    for (let x = 1; x < 79; x++) game.world[41][x] = 'dirt';
+    for (let y = 38; y <= 40; y++) for (let x = 24; x < 79; x++) game.world[y][x] = 'dirt';
+    for (let index = 0; index < 12; index++) updateGame(game, { moveX: 1 });
     expect(game.player.x).toBeGreaterThan(21);
-    expect(game.player.y).toBeLessThan(18);
+    expect(game.player.y).toBeLessThan(38);
   });
 
   it('gathers an adjacent destructible tile into inventory', () => {
