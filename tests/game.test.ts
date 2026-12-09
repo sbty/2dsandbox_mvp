@@ -217,3 +217,21 @@ describe('weapon slots', () => {
     expect(game.projectiles).toHaveLength(0);
   });
 });
+
+describe('embers', () => {
+  it('spawns rising embers from fire cells', () => {
+    const game = emptyLab(80, 60, 20, 20);
+    for (let x = 30; x < 45; x++) game.world[30][x] = 'fire';
+    // constant random: fire spots are sampled, flames do not burn out, embers spawn
+    for (let index = 0; index < 5; index++) updateGame(game, {}, () => 0.15);
+    const embers = game.particles.filter((particle) => particle.kind === 'ember');
+    expect(embers.length).toBeGreaterThan(0);
+    expect(embers.every((ember) => ember.vy < 0)).toBe(true);
+  });
+
+  it('does not spawn embers without fire', () => {
+    const game = emptyLab(80, 60, 20, 20);
+    for (let index = 0; index < 5; index++) updateGame(game, {}, () => 0.15);
+    expect(game.particles.some((particle) => particle.kind === 'ember')).toBe(false);
+  });
+});

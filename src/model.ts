@@ -32,7 +32,7 @@ export interface Particle {
   kind: ParticleKind;
 }
 
-export type ParticleKind = 'dirt' | 'rock' | 'ore' | 'spark';
+export type ParticleKind = 'dirt' | 'rock' | 'ore' | 'spark' | 'ember';
 export type EffectKind = 'explode' | 'hit' | 'dig' | 'pickup';
 
 export interface Effect {

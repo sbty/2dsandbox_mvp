@@ -22,6 +22,8 @@ function waterCanEnter(cell: Cell): boolean {
 export interface FluidEvents {
   /** spots where burning gas went off with a bang (at most a few per tick) */
   blasts: Array<{ x: number; y: number }>;
+  /** a sample of this tick's fire cells, for ember particles (visual only) */
+  fires: Array<{ x: number; y: number }>;
 }
 
 const flowReach = 6; // water looks and spreads up to this many cells sideways per tick
@@ -29,6 +31,8 @@ const burnOut = 0.12; // chance per tick a flame dies
 const rootCatch = 0.03; // chance per tick a flame lights a neighbouring root
 const blastChance = 0.01; // chance a cell of gas going up in flames also blasts
 const maxBlasts = 3;
+const maxFireSpots = 64; // cap on sampled fire cells reported per tick
+const fireSpotChance = 0.3; // chance a fire cell is sampled into FluidEvents.fires
 
 let moved = new Uint32Array(0);
 
@@ -50,7 +54,7 @@ export function stepFluids(world: Cell[][], tick: number, random: () => number =
   };
   const inside = (x: number, y: number): boolean => x > 0 && x < width - 1 && y > 0 && y < height - 1;
   const leftToRight = tick % 2 === 0;
-  const events: FluidEvents = { blasts: [] };
+  const events: FluidEvents = { blasts: [], fires: [] };
 
   // falling things, bottom row first
   for (let y = height - 2; y > 0; y--) {
@@ -101,6 +105,7 @@ export function stepFluids(world: Cell[][], tick: number, random: () => number =
         continue;
       }
       // fire
+      if (events.fires.length < maxFireSpots && random() < fireSpotChance) events.fires.push({ x, y });
       const neighbours: Array<[number, number]> = [[x, y - 1], [x, y + 1], [x - 1, y], [x + 1, y]];
       if (neighbours.some(([nx, ny]) => world[ny][nx] === 'water')) { row[x] = 'empty'; continue; }
       for (const [nx, ny] of neighbours) {

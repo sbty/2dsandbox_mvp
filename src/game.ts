@@ -18,6 +18,9 @@ export const maxHealth = 100;
 /** damage per tick while touching fire, and the most a blast can deal right at its centre (falls off to 0 at twice its radius) */
 const damage = { fire: 0.4, bomb: 45, gasBlast: 12 };
 const gasBlastRadius = 3;
+/** embers drifting up from fire: spawn chance per sampled fire cell, and the particle cap */
+const emberSpawnChance = 0.2;
+const maxParticles = 500;
 /** ale: ticks the speed boost lasts (60 ticks = 1 second) */
 export const aleTicks = 600;
 /** ticks each effect stays on screen */
@@ -293,7 +296,7 @@ function respawnIfBuried(game: GameState): void {
   respawn(game);
 }
 
-export function updateGame(game: GameState, input: GameInput): void {
+export function updateGame(game: GameState, input: GameInput, random: () => number = Math.random): void {
   const scale = scaleOf(game);
   const aim = target(input, game);
   if (input.selectSlot !== undefined) selectSlot(game, input.selectSlot);
@@ -311,15 +314,32 @@ export function updateGame(game: GameState, input: GameInput): void {
   movePlayer(game, input);
   moveProjectiles(game);
   game.tick += 1;
-  for (const blast of stepFluids(game.world, game.tick).blasts) {
+  const fluidEvents = stepFluids(game.world, game.tick, random);
+  for (const blast of fluidEvents.blasts) {
     breakCircle(game, blast.x, blast.y, gasBlastRadius, 1);
     blastDamage(game, blast.x, blast.y, gasBlastRadius, damage.gasBlast);
     burst(game, blast.x, blast.y, '#ffb04a', 'spark', 8);
     addEffect(game, 'explode', blast.x, blast.y);
   }
+  for (const spot of fluidEvents.fires) {
+    if (game.particles.length >= maxParticles || random() >= emberSpawnChance) continue;
+    game.particles.push({
+      x: spot.x + random(), y: spot.y,
+      vx: (random() - 0.5) * 0.08, vy: -0.22 - random() * 0.25,
+      life: 50 + Math.floor(random() * 60),
+      color: random() < 0.5 ? '#ffb04a' : '#ffd84a', kind: 'ember',
+    });
+  }
   if (touchingFire(game)) hurt(game, damage.fire);
   game.effects = game.effects.filter((effect) => ++effect.age < effectTicks[effect.kind]);
-  game.particles = game.particles.filter((particle: Particle) => { particle.x += particle.vx; particle.y += particle.vy; particle.vy += 0.006; particle.life -= 1; return particle.life > 0; });
+  game.particles = game.particles.filter((particle: Particle) => {
+    particle.x += particle.vx;
+    particle.y += particle.vy;
+    if (particle.kind === 'ember') { particle.vy -= 0.004; particle.vx *= 0.98; } // embers rise and drift
+    else particle.vy += 0.006;
+    particle.life -= 1;
+    return particle.life > 0;
+  });
 }
 
 export function craftRecipe(game: GameState, recipeName: keyof typeof recipes): void {
