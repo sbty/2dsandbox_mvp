@@ -26,6 +26,26 @@ type RGB = readonly [number, number, number];
 interface Texture { data: Uint8ClampedArray; width: number }
 type Material = 'dirt' | 'sand' | 'rock' | 'moss';
 
+/**
+ * Cave lighting, Noita-style: a coarse light grid (one light cell per `cell` world cells)
+ * seeded by emissive sources (the player's lantern, fire, explosions, projectiles) and
+ * spread by relaxation sweeps. Light decays fast inside rock, so walls block it and only
+ * surfaces near air catch the glow. `ambient` is the cool floor light: far from any source
+ * the cave stays dim blue instead of pitch black.
+ */
+const lighting = {
+  cell: 4,
+  ambient: [0.26, 0.27, 0.38] as RGB,
+  airDecay: 0.945, // light kept per light-cell step through air
+  solidDecay: 0.5, // ...and through solid rock
+  lantern: { color: [1, 0.78, 0.5] as RGB, intensity: 1.3 },
+  fire: { color: [1, 0.5, 0.2] as RGB, intensity: 0.95 },
+  gas: { color: [0.55, 0.75, 0.3] as RGB, intensity: 0.16 },
+  explosion: { color: [1, 0.7, 0.35] as RGB, intensity: 1.7 },
+  projectile: { color: [1, 0.75, 0.45] as RGB, intensity: 0.55 },
+  vignette: 0.3, // extra darkening towards the screen corners
+};
+
 function image(url: string): HTMLImageElement {
   const img = new Image();
   img.src = url;
@@ -62,16 +82,7 @@ function hash(x: number, y: number): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
-/** pixel of one of the 16 seamless center tiles (sheet tiles 0-15), picked per 16x16 block of the world */
-function texel(texture: Texture, x: number, y: number): RGB {
-  const tile = hash(x >> 4, y >> 4) % 16;
-  const i = (((tile >> 3) * 16 + (y & 15)) * texture.width + (tile & 7) * 16 + (x & 15)) * 4;
-  return [texture.data[i], texture.data[i + 1], texture.data[i + 2]];
-}
 
-function mix(a: RGB, b: RGB, t: number): RGB {
-  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-}
 
 type Ground = Exclude<Cell, 'empty' | 'water' | 'gas' | 'fire'>;
 const flat: Record<Ground, RGB> = { dirt: [70, 44, 37], sand: [143, 109, 54], stone: [45, 51, 68], moss: [44, 58, 46], wood: [118, 76, 49], ore: gold };
@@ -80,72 +91,364 @@ const water = { body: [34, 88, 160] as RGB, deep: [24, 64, 128] as RGB, crest: [
 const gasTint: RGB = [128, 150, 64];
 const flame: readonly RGB[] = [[255, 246, 192], [255, 211, 77], [255, 138, 42], [224, 67, 31]];
 
-/** water: translucent blue with a light crest and a slow shimmer; gas: a faint drifting yellow-green haze; fire: flicker */
-function fluidColor(cell: Cell, x: number, y: number, tick: number, above: Cell | undefined): RGB {
-  if (cell === 'fire') return flame[hash(x, y + tick) & 3];
-  if (cell === 'gas') return mix(background, gasTint, 0.22 + 0.04 * (hash(x >> 2, (y + (tick >> 3)) >> 2) & 3));
-  if (above !== 'water' && !isTerrainCell(above)) return water.crest;
-  const shimmer = 0.9 + 0.05 * (hash(x >> 1, (y + (tick >> 2)) >> 1) & 3);
-  const base = mix(water.body, water.deep, Math.min(1, (hash(x >> 3, y >> 3) & 7) / 20));
-  return [base[0] * shimmer, base[1] * shimmer, base[2] * shimmer];
-}
 
 function isTerrainCell(cell: Cell | undefined): boolean {
   return cell !== undefined && isTerrain(cell);
 }
 
-function materialColor(cell: Ground, x: number, y: number): RGB {
-  const texture = textures[textureOf[cell]];
-  if (!texture) return flat[cell];
-  const base = texel(texture, x, y);
-  if (cell === 'ore') return mix(base, gold, (hash(x, y) & 3) === 0 ? 0.8 : 0.55);
-  if (cell === 'wood') return mix(base, root, 0.6);
-  return base;
-}
+
+/** tileable value noise for the cave back wall, built once (256x256, wraps on both axes) */
+const wallNoise = ((): Float32Array => {
+  const size = 256;
+  const lattice = 8; // noise cells across the tile
+  const step = size / lattice;
+  const grid = new Float32Array((lattice + 1) * (lattice + 1));
+  for (let j = 0; j <= lattice; j++) for (let i = 0; i <= lattice; i++) grid[j * (lattice + 1) + i] = (hash(i % lattice, j % lattice) % 1024) / 1024;
+  const out = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const gy = Math.floor(y / step);
+    const ty = (y / step - gy) ** 2 * (3 - 2 * (y / step - gy));
+    for (let x = 0; x < size; x++) {
+      const gx = Math.floor(x / step);
+      const tx = (x / step - gx) ** 2 * (3 - 2 * (x / step - gx));
+      const a = grid[gy * (lattice + 1) + gx] + (grid[gy * (lattice + 1) + gx + 1] - grid[gy * (lattice + 1) + gx]) * tx;
+      const b = grid[(gy + 1) * (lattice + 1) + gx] + (grid[(gy + 1) * (lattice + 1) + gx + 1] - grid[(gy + 1) * (lattice + 1) + gx]) * tx;
+      out[y * size + x] = a + (b - a) * ty;
+    }
+  }
+  return out;
+})();
+
+const wallDark: RGB = [18, 16, 26];
+const wallLight: RGB = [46, 40, 60];
+
 
 export function cameraOffset(game: GameState, columns: number): number {
   return Math.max(0, Math.min(game.world[0].length - columns, Math.floor(game.player.x) - Math.floor(columns * 0.35)));
 }
 
-/** terrain textured per cell; cells near air are shaded from the upper left (lit tops, dark ceilings), stone tops get moss */
-function drawTerrain(image: ImageData, game: GameState, cameraX: number): void {
-  const { width, height } = image;
-  const m = 3;
-  const sw = width + 2 * m;
-  const solid = new Uint8Array(sw * (height + 2 * m));
-  for (let y = -m; y < height + m; y++) {
-    const row = game.world[y];
-    for (let x = -m; x < width + m; x++) solid[(y + m) * sw + x + m] = isTerrain(row?.[x + cameraX] ?? 'stone') ? 1 : 0;
-  }
-  const air = (x: number, y: number): boolean => solid[(y + m) * sw + x + m] === 0;
-  for (let y = 0; y < height; y++) {
-    for (let sx = 0; sx < width; sx++) {
-      const offset = (y * width + sx) * 4;
-      const cell = game.world[y]?.[sx + cameraX] ?? 'stone';
-      let color: RGB = background;
-      if (cell !== 'empty' && !isTerrain(cell)) color = fluidColor(cell, sx + cameraX, y, game.tick, game.world[y - 1]?.[sx + cameraX]);
-      else if (cell !== 'empty') {
-        const x = sx + cameraX;
-        color = materialColor(cell as Ground, x, y);
-        let k = 1;
-        if (air(sx, y + 1)) k = 0.55;
-        else if (air(sx, y + 2)) k = 0.7;
-        else if (air(sx, y + 3)) k = 0.85;
-        if (air(sx - 1, y) || air(sx + 1, y)) k *= 0.78;
-        else if (air(sx - 2, y) || air(sx + 2, y)) k *= 0.9;
-        const mossy = cell === 'stone' || cell === 'moss';
-        if (air(sx, y - 1)) {
-          if (mossy) color = moss[2 + (hash(x, y) & 1)];
-          else k *= 1.2;
-        } else if (air(sx, y - 2) && mossy && (hash(x, y) & 3) !== 0) color = moss[hash(x, y) & 1];
-        color = [color[0] * k, color[1] * k, color[2] * k];
-      }
-      image.data[offset] = color[0];
-      image.data[offset + 1] = color[1];
-      image.data[offset + 2] = color[2];
-      image.data[offset + 3] = 255;
+// ------------------------------------------------------------------ lighting
+interface LightGrid {
+  gw: number;
+  gh: number;
+  r: Float32Array;
+  g: Float32Array;
+  b: Float32Array;
+  decay: Float32Array;
+  vignette: Float32Array;
+  /** per light cell stamp of the frame it was last registered as a fire/gas spot */
+  mark: Uint32Array;
+  markFrame: number;
+  colIndex: Int32Array;
+  colFrac: Float32Array;
+  /** per-row light sampled every 2px, interpolated per pixel in drawTerrain */
+  rowR: Float32Array;
+  rowG: Float32Array;
+  rowB: Float32Array;
+}
+let lightGrid: LightGrid | null = null;
+/** world coords of fire/gas light cells seen last frame (one frame of lag avoids a second world scan) */
+let fireSpots: number[] = [];
+let gasSpots: number[] = [];
+
+function gridFor(width: number, height: number): LightGrid {
+  const gw = Math.ceil(width / lighting.cell) + 2;
+  const gh = Math.ceil(height / lighting.cell) + 2;
+  if (lightGrid && lightGrid.gw === gw && lightGrid.gh === gh) return lightGrid;
+  const vignette = new Float32Array(gw * gh);
+  for (let j = 0; j < gh; j++) {
+    for (let i = 0; i < gw; i++) {
+      const dx = (i - gw / 2) / (gw / 2);
+      const dy = (j - gh / 2) / (gh / 2);
+      vignette[j * gw + i] = 1 - lighting.vignette * Math.min(1, (dx * dx + dy * dy) / 1.6);
     }
   }
+  const colIndex = new Int32Array(width);
+  const colFrac = new Float32Array(width);
+  for (let sx = 0; sx < width; sx++) {
+    const fx = sx / lighting.cell + 1;
+    colIndex[sx] = Math.min(gw - 2, Math.floor(fx));
+    colFrac[sx] = fx - colIndex[sx];
+  }
+  lightGrid = {
+    gw, gh,
+    r: new Float32Array(gw * gh), g: new Float32Array(gw * gh), b: new Float32Array(gw * gh),
+    decay: new Float32Array(gw * gh), vignette,
+    mark: new Uint32Array(gw * gh), markFrame: 0,
+    colIndex, colFrac,
+    rowR: new Float32Array(Math.ceil(width / 2) + 1),
+    rowG: new Float32Array(Math.ceil(width / 2) + 1),
+    rowB: new Float32Array(Math.ceil(width / 2) + 1),
+  };
+  return lightGrid;
+}
+
+/** seed the light grid from emissive sources and spread it. `solid` is drawTerrain's
+ * terrain mask (screen coords plus margin m), reused to price light crossing rock. */
+function buildLight(game: GameState, cameraX: number, width: number, height: number, solid: Uint8Array, solidWidth: number, m: number): LightGrid {
+  const grid = gridFor(width, height);
+  const { gw, gh, r, g, b, decay, vignette } = grid;
+  const cell = lighting.cell;
+  r.fill(lighting.ambient[0]);
+  g.fill(lighting.ambient[1]);
+  b.fill(lighting.ambient[2]);
+  // how solid each light cell is decides how fast light dies crossing it (4 samples per cell)
+  for (let j = 0; j < gh; j++) {
+    const sy = (j - 1) * cell + cell / 2 + m;
+    const rowA = (sy - 1) * solidWidth + m;
+    const rowB = (sy + 1) * solidWidth + m;
+    for (let i = 0; i < gw; i++) {
+      const sx = (i - 1) * cell + cell / 2;
+      const count = solid[rowA + sx - 1] + solid[rowA + sx + 1] + solid[rowB + sx - 1] + solid[rowB + sx + 1];
+      decay[j * gw + i] = lighting.airDecay + (lighting.solidDecay - lighting.airDecay) * (count / 4);
+    }
+  }
+  const addSource = (sx: number, sy: number, color: RGB, intensity: number): void => {
+    const i = Math.round(sx / cell) + 1;
+    const j = Math.round(sy / cell) + 1;
+    if (i < 0 || i >= gw || j < 0 || j >= gh) return;
+    const at = j * gw + i;
+    const sr = color[0] * intensity;
+    const sg = color[1] * intensity;
+    const sb = color[2] * intensity;
+    if (sr > r[at]) r[at] = sr;
+    if (sg > g[at]) g[at] = sg;
+    if (sb > b[at]) b[at] = sb;
+  };
+  // the player's lantern, with a gentle flicker
+  const flicker = 1 + 0.04 * Math.sin(game.tick * 0.35) + 0.03 * Math.sin(game.tick * 1.7);
+  addSource(game.player.x - cameraX, game.player.y - 12, lighting.lantern.color, lighting.lantern.intensity * flicker);
+  for (let k = 0; k < fireSpots.length; k += 2) addSource(fireSpots[k] - cameraX, fireSpots[k + 1], lighting.fire.color, lighting.fire.intensity);
+  for (let k = 0; k < gasSpots.length; k += 2) addSource(gasSpots[k] - cameraX, gasSpots[k + 1], lighting.gas.color, lighting.gas.intensity);
+  for (const effect of game.effects) {
+    if (effect.kind === 'explode') {
+      addSource(effect.x - cameraX, effect.y, lighting.explosion.color, lighting.explosion.intensity * (1 - effect.age / effectTicks.explode));
+    }
+  }
+  for (const shot of game.projectiles) addSource(shot.x - cameraX, shot.y, lighting.projectile.color, lighting.projectile.intensity);
+  // relaxation sweeps: forward reads left/top neighbours, backward reads right/bottom.
+  // Two sweep pairs so light also rounds corners diagonally.
+  for (let pass = 0; pass < 2; pass++) {
+    for (let j = 0; j < gh; j++) {
+      const row = j * gw;
+      for (let i = 0; i < gw; i++) {
+        const at = row + i;
+        const d = decay[at];
+        if (i > 0) {
+          const v = r[at - 1] * d; if (v > r[at]) r[at] = v;
+          const w = g[at - 1] * d; if (w > g[at]) g[at] = w;
+          const u = b[at - 1] * d; if (u > b[at]) b[at] = u;
+        }
+        if (j > 0) {
+          const v = r[at - gw] * d; if (v > r[at]) r[at] = v;
+          const w = g[at - gw] * d; if (w > g[at]) g[at] = w;
+          const u = b[at - gw] * d; if (u > b[at]) b[at] = u;
+        }
+      }
+    }
+    for (let j = gh - 1; j >= 0; j--) {
+      const row = j * gw;
+      for (let i = gw - 1; i >= 0; i--) {
+        const at = row + i;
+        const d = decay[at];
+        if (i < gw - 1) {
+          const v = r[at + 1] * d; if (v > r[at]) r[at] = v;
+          const w = g[at + 1] * d; if (w > g[at]) g[at] = w;
+          const u = b[at + 1] * d; if (u > b[at]) b[at] = u;
+        }
+        if (j < gh - 1) {
+          const v = r[at + gw] * d; if (v > r[at]) r[at] = v;
+          const w = g[at + gw] * d; if (w > g[at]) g[at] = w;
+          const u = b[at + gw] * d; if (u > b[at]) b[at] = u;
+        }
+      }
+    }
+  }
+  // vignette folded into the grid so the pixel loop does not pay for it
+  for (let at = 0; at < gw * gh; at++) {
+    const v = vignette[at];
+    r[at] *= v;
+    g[at] *= v;
+    b[at] *= v;
+  }
+  return grid;
+}
+
+/** warm radial glow sprite, drawn additively over the lit terrain */
+const glowSprite = ((): HTMLCanvasElement => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const g = canvas.getContext('2d');
+  if (g) {
+    const gradient = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gradient.addColorStop(0, 'rgba(255, 196, 128, 0.55)');
+    gradient.addColorStop(0.4, 'rgba(255, 160, 80, 0.18)');
+    gradient.addColorStop(1, 'rgba(255, 140, 60, 0)');
+    g.fillStyle = gradient;
+    g.fillRect(0, 0, 128, 128);
+  }
+  return canvas;
+})();
+
+function drawGlow(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const flicker = 1 + 0.04 * Math.sin(game.tick * 0.35);
+  const lanternR = 105 * flicker;
+  ctx.globalAlpha = 0.65;
+  ctx.drawImage(glowSprite, game.player.x - cameraX - lanternR, game.player.y - 12 - lanternR, lanternR * 2, lanternR * 2);
+  for (const effect of game.effects) {
+    if (effect.kind !== 'explode') continue;
+    const t = 1 - effect.age / effectTicks.explode;
+    const radius = 90 * (1.2 - 0.4 * t);
+    ctx.globalAlpha = 0.85 * t;
+    ctx.drawImage(glowSprite, effect.x - cameraX - radius, effect.y - radius, radius * 2, radius * 2);
+  }
+  ctx.restore();
+}
+
+let solidBuffer = new Uint8Array(0);
+
+/** terrain textured per cell and shaded by the light grid; cells near air are shaded from the
+ * upper left (lit tops, dark ceilings), stone tops get moss. Also collects this frame's
+ * fire/gas light cells for the next frame's light grid. Scalar colours throughout: this loop
+ * runs per pixel and must not allocate. */
+function drawTerrain(image: ImageData, game: GameState, cameraX: number): void {
+  const { width, height } = image;
+  const data = image.data;
+  const m = 3;
+  const sw = width + 2 * m;
+  if (solidBuffer.length < sw * (height + 2 * m)) solidBuffer = new Uint8Array(sw * (height + 2 * m));
+  const solid = solidBuffer;
+  for (let y = -m; y < height + m; y++) {
+    const row = game.world[y];
+    const base = (y + m) * sw + m;
+    for (let x = -m; x < width + m; x++) solid[base + x] = isTerrain(row?.[x + cameraX] ?? 'stone') ? 1 : 0;
+  }
+  const grid = buildLight(game, cameraX, width, height, solid, sw, m);
+  const { gw, gh, r: lightR, g: lightG, b: lightB, colIndex, colFrac, mark, rowR, rowG, rowB } = grid;
+  grid.markFrame += 1;
+  const frame = grid.markFrame;
+  const nextFire: number[] = [];
+  const nextGas: number[] = [];
+  const cell = lighting.cell;
+  const worldHeight = game.world.length;
+  const tick = game.tick;
+  for (let y = 0; y < height; y++) {
+    const fy = y / cell + 1;
+    const j0 = Math.min(gh - 2, Math.floor(fy));
+    const ty = fy - j0;
+    const rowTop = j0 * gw;
+    for (let half = 0; half < rowR.length; half++) {
+      const sx = Math.min(width - 1, half * 2);
+      const i0 = colIndex[sx];
+      const tx = colFrac[sx];
+      const a = rowTop + i0;
+      rowR[half] = (lightR[a] + (lightR[a + 1] - lightR[a]) * tx) * (1 - ty) + (lightR[a + gw] + (lightR[a + gw + 1] - lightR[a + gw]) * tx) * ty;
+      rowG[half] = (lightG[a] + (lightG[a + 1] - lightG[a]) * tx) * (1 - ty) + (lightG[a + gw] + (lightG[a + gw + 1] - lightG[a + gw]) * tx) * ty;
+      rowB[half] = (lightB[a] + (lightB[a + 1] - lightB[a]) * tx) * (1 - ty) + (lightB[a + gw] + (lightB[a + gw + 1] - lightB[a + gw]) * tx) * ty;
+    }
+    const worldRow = game.world[y];
+    const aboveRow = game.world[y - 1];
+    const solidRow = (y + m) * sw + m;
+    for (let sx = 0; sx < width; sx++) {
+      const offset = (y * width + sx) * 4;
+      const x = sx + cameraX;
+      const worldCell = worldRow?.[x] ?? 'stone';
+      let cr = 0;
+      let cg = 0;
+      let cb = 0;
+      if (worldCell === 'empty') {
+        const n = wallNoise[((y & 255) << 8) | (x & 255)] * 0.7 + wallNoise[(((y >> 1) & 255) << 8) | ((x >> 1) & 255)] * 0.3;
+        const depth = 1 - 0.35 * Math.min(1, y / worldHeight);
+        cr = (wallDark[0] + (wallLight[0] - wallDark[0]) * n) * depth;
+        cg = (wallDark[1] + (wallLight[1] - wallDark[1]) * n) * depth;
+        cb = (wallDark[2] + (wallLight[2] - wallDark[2]) * n) * depth;
+      } else if (!isTerrain(worldCell)) {
+        if (worldCell === 'fire') {
+          const f = flame[hash(x, y + tick) & 3];
+          cr = f[0]; cg = f[1]; cb = f[2];
+        } else if (worldCell === 'gas') {
+          const t = 0.22 + 0.04 * (hash(x >> 2, (y + (tick >> 3)) >> 2) & 3);
+          cr = background[0] + (gasTint[0] - background[0]) * t;
+          cg = background[1] + (gasTint[1] - background[1]) * t;
+          cb = background[2] + (gasTint[2] - background[2]) * t;
+        } else {
+          const above = aboveRow?.[x];
+          if (above !== 'water' && !isTerrainCell(above)) {
+            cr = water.crest[0]; cg = water.crest[1]; cb = water.crest[2];
+          } else {
+            const shimmer = 0.9 + 0.05 * (hash(x >> 1, (y + (tick >> 2)) >> 1) & 3);
+            const t = Math.min(1, (hash(x >> 3, y >> 3) & 7) / 20);
+            cr = (water.body[0] + (water.deep[0] - water.body[0]) * t) * shimmer;
+            cg = (water.body[1] + (water.deep[1] - water.body[1]) * t) * shimmer;
+            cb = (water.body[2] + (water.deep[2] - water.body[2]) * t) * shimmer;
+          }
+        }
+        if (worldCell === 'fire' || worldCell === 'gas') {
+          const at = ((y >> 2) + 1) * gw + ((sx >> 2) + 1);
+          if (mark[at] !== frame) {
+            mark[at] = frame;
+            (worldCell === 'fire' ? nextFire : nextGas).push(x, y);
+          }
+        }
+      } else {
+        const ground = worldCell as Ground;
+        const texture = textures[textureOf[ground]];
+        if (texture) {
+          const tile = hash(x >> 4, y >> 4) % 16;
+          const ti = (((tile >> 3) * 16 + (y & 15)) * texture.width + (tile & 7) * 16 + (x & 15)) * 4;
+          cr = texture.data[ti]; cg = texture.data[ti + 1]; cb = texture.data[ti + 2];
+          if (ground === 'ore') {
+            const t = (hash(x, y) & 3) === 0 ? 0.8 : 0.55;
+            cr += (gold[0] - cr) * t; cg += (gold[1] - cg) * t; cb += (gold[2] - cb) * t;
+          } else if (ground === 'wood') {
+            cr += (root[0] - cr) * 0.6; cg += (root[1] - cg) * 0.6; cb += (root[2] - cb) * 0.6;
+          }
+        } else {
+          const f = flat[ground];
+          cr = f[0]; cg = f[1]; cb = f[2];
+        }
+        let k = 1;
+        if (solid[solidRow + sw + sx] === 0) k = 0.55;
+        else if (solid[solidRow + 2 * sw + sx] === 0) k = 0.7;
+        else if (solid[solidRow + 3 * sw + sx] === 0) k = 0.85;
+        if (solid[solidRow + sx - 1] === 0 || solid[solidRow + sx + 1] === 0) k *= 0.78;
+        else if (solid[solidRow + sx - 2] === 0 || solid[solidRow + sx + 2] === 0) k *= 0.9;
+        const mossy = ground === 'stone' || ground === 'moss';
+        if (solid[solidRow - sw + sx] === 0) {
+          if (mossy) {
+            const mc = moss[2 + (hash(x, y) & 1)];
+            cr = mc[0]; cg = mc[1]; cb = mc[2];
+          } else k *= 1.2;
+        } else if (solid[solidRow - 2 * sw + sx] === 0 && mossy && (hash(x, y) & 3) !== 0) {
+          const mc = moss[hash(x, y) & 1];
+          cr = mc[0]; cg = mc[1]; cb = mc[2];
+        }
+        cr *= k; cg *= k; cb *= k;
+      }
+      // light, sampled every 2px above and interpolated here
+      const half = sx >> 1;
+      const ht = (sx & 1) * 0.5;
+      cr *= rowR[half] + (rowR[half + 1] - rowR[half]) * ht;
+      cg *= rowG[half] + (rowG[half + 1] - rowG[half]) * ht;
+      cb *= rowB[half] + (rowB[half + 1] - rowB[half]) * ht;
+      if (worldCell === 'fire') {
+        // flames are emissive: never darker than most of their own colour
+        const f = flame[hash(x, y + tick) & 3];
+        if (cr < f[0] * 0.9) cr = f[0] * 0.9;
+        if (cg < f[1] * 0.9) cg = f[1] * 0.9;
+        if (cb < f[2] * 0.9) cb = f[2] * 0.9;
+      }
+      data[offset] = cr;
+      data[offset + 1] = cg;
+      data[offset + 2] = cb;
+      data[offset + 3] = 255;
+    }
+  }
+  fireSpots = nextFire;
+  gasSpots = nextGas;
 }
 
 function playerFrame(motion: PlayerMotion, frame: number): number {
@@ -219,6 +522,16 @@ function drawParticles(ctx: CanvasRenderingContext2D, particles: Particle[], cam
   particles.forEach((particle, index) => {
     const x = Math.floor(particle.x - cameraX);
     const y = Math.floor(particle.y);
+    if (particle.kind === 'ember') {
+      const fade = Math.min(1, particle.life / 30);
+      ctx.globalAlpha = 0.25 * fade;
+      ctx.fillStyle = particle.color;
+      ctx.fillRect(x - 1, y - 1, 3, 3);
+      ctx.globalAlpha = fade;
+      ctx.fillRect(x, y, 1, 1);
+      ctx.globalAlpha = 1;
+      return;
+    }
     if (particle.kind === 'spark' || !ready(sheets.debris)) {
       ctx.globalAlpha = 0.3;
       ctx.fillStyle = particle.color;
@@ -302,6 +615,7 @@ export function render(ctx: CanvasRenderingContext2D, game: GameState, aim?: { x
   drawTerrain(image, game, cameraX);
   ctx.putImageData(image, 0, 0);
   ctx.imageSmoothingEnabled = false;
+  drawGlow(ctx, game, cameraX);
   drawPlayer(ctx, game, cameraX);
   drawProjectiles(ctx, game.projectiles, cameraX);
   drawParticles(ctx, game.particles, cameraX);

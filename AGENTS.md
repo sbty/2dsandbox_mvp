@@ -4,7 +4,7 @@
 
 ## いまの状態
 
-- ブラウザで動く 2D サンドボックスの試作。TypeScript + Canvas + Vite、テストは Vitest。このフォルダーは git 管理外なので、変更は直接ファイルに入る。
+- ブラウザで動く 2D サンドボックスの試作。TypeScript + Canvas + Vite、テストは Vitest。GitHub（sbty/2dsandbox_mvp）で git 管理下にあり、変更はブランチを切って PR で出す。
 - 現在は **実験室だけ**のゲーム。768×480 の閉じた部屋で、地形の生成・全消去・ブラシ、武器スロット、砂・水・可燃性ガス・火のシミュレーション、体力を試す。
 - 地形は 1 ドット = 1 セル（`Cell[][]`）で、毎フレーム `ImageData` に描く。
 
@@ -23,7 +23,7 @@
 | `src/fluids.ts` | 砂・水・ガス・火の落下砂シミュレーション、引火 |
 | `src/weapons.ts` | 武器の性能表とスロットの初期値（数値の調整はここ） |
 | `src/crafting.ts` | クラフトのレシピ |
-| `src/render.ts` | 描画。地形テクスチャ、スプライト、エフェクト、HP メーター、スロット |
+| `src/render.ts` | 描画。地形テクスチャ、照明（4 セル単位の光マップ）、スプライト、エフェクト、HP メーター、スロット |
 | `src/main.ts` | 入力と、実験室の設定パネル（`index.html`）の配線 |
 | `tests/` | Vitest。`game.test.ts`（地形・プレイヤー・武器）、`fluids.test.ts`（流体・体力・注ぐ）、`crafting.test.ts` |
 
