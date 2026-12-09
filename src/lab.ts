@@ -1,4 +1,5 @@
 import type { Cell, LabSettings } from './model';
+import { playerBody } from './model';
 
 /** how hard a material is to break; weapons break cells up to their power */
 export const hardness: Record<Cell, number> = { empty: 0, dirt: 1, sand: 1, wood: 1, ore: 2, stone: 3, moss: 3, water: 0, gas: 0, fire: 0 };
@@ -51,7 +52,7 @@ function isBorder(world: Cell[][], x: number, y: number): boolean {
 /** where the player starts: left side, a little above the floor */
 export function spawnPoint(world: Cell[][]): { x: number; y: number } {
   const height = world.length;
-  return { x: Math.min(world[0].length - 2, Math.max(1, Math.floor(world[0].length * 0.06))), y: Math.max(1, height - Math.max(2, Math.floor(height * 0.08))) };
+  return { x: Math.min(world[0].length - 2, Math.max(Math.min(playerBody.halfWidth + 1, world[0].length - 2), Math.floor(world[0].length * 0.06))), y: Math.max(1, height - Math.max(2, Math.floor(height * 0.08))) };
 }
 
 /** fill the lab with caves: density sets the share of solid cells; depth turns dirt into stone,
@@ -91,8 +92,8 @@ export function generateTerrain(world: Cell[][], settings: LabSettings): void {
 
 function carveSpawn(world: Cell[][]): void {
   const { x, y } = spawnPoint(world);
-  const rx = Math.max(2, Math.floor(world[0].length * 0.05));
-  const ry = Math.max(2, Math.floor(world.length * 0.06));
+  const rx = Math.max(playerBody.halfWidth + 1, Math.floor(world[0].length * 0.05));
+  const ry = Math.max(Math.ceil(playerBody.height / 2), Math.floor(world.length * 0.06));
   for (let yy = y - 2 * ry; yy <= y; yy++) for (let xx = x - rx; xx <= x + rx; xx++) if (inside(world, xx, yy)) world[yy][xx] = 'empty';
   for (let yy = y + 1; yy <= y + 3; yy++) for (let xx = x - rx; xx <= x + rx; xx++) if (inside(world, xx, yy)) world[yy][xx] = 'dirt';
 }

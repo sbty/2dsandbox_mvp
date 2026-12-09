@@ -152,3 +152,5 @@ export interface GameInput {
   cycleSlot?: -1 | 1;
   aim?: { x: number; y: number };
 }
+/** Collision rectangle measured in cells from the centre of the feet. */
+export const playerBody = { halfWidth: 3, height: 20 } as const;
