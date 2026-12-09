@@ -2,6 +2,7 @@ import { canCraft, craft, recipes } from './crafting';
 import { ignite, isTerrain, stepFluids } from './fluids';
 import { clearTerrain, defaultLab, generateTerrain, hardness, spawnPoint } from './lab';
 import type { Cell, EffectKind, GameInput, GameState, Inventory, LabSettings, Particle, ParticleKind, Projectile } from './model';
+import { defaultShotgunBuild, shotgunStats, type ShotgunStats } from './shotgun';
 import { defaultSlots, weapons } from './weapons';
 
 const initialInventory = (): Inventory => ({ wood: 0, ore: 0, grain: 3, bomb: 1, ale: 1, weapon: 0 });
@@ -24,7 +25,7 @@ const maxParticles = 500;
 /** ale: ticks the speed boost lasts (60 ticks = 1 second) */
 export const aleTicks = 600;
 /** ticks each effect stays on screen */
-export const effectTicks: Record<EffectKind, number> = { explode: 20, hit: 6, dig: 10, pickup: 16 };
+export const effectTicks: Record<EffectKind, number> = { explode: 20, hit: 6, dig: 10, pickup: 16, flash: 4 };
 
 function scaleOf(game: GameState): number {
   return Math.max(1, Math.floor(game.world.length / 60));
@@ -37,9 +38,9 @@ export function createGame(width = 768, height = 480, settings: LabSettings = de
   const spawn = spawnPoint(world);
   return {
     world,
-    player: { x: spawn.x, y: spawn.y, velocityY: 0, facing: 1, motion: 'idle', motionFrame: 0, animationTick: 0, attackTicks: 0, speed: 1, aleTicks: 0, weaponLevel: 0, health: maxHealth, hurtTicks: 0 },
+    player: { x: spawn.x, y: spawn.y, velocityX: 0, velocityY: 0, facing: 1, motion: 'idle', motionFrame: 0, animationTick: 0, attackTicks: 0, speed: 1, aleTicks: 0, weaponLevel: 0, health: maxHealth, hurtTicks: 0, slowTicks: 0, slowFactor: 1 },
     inventory: initialInventory(), particles: [], effects: [], projectiles: [],
-    slots: [...defaultSlots], activeSlot: 0, cooldown: 0, lab: { ...settings }, tick: 0,
+    slots: [...defaultSlots], activeSlot: 0, cooldown: 0, shotgun: defaultShotgunBuild(), burst: null, lab: { ...settings }, tick: 0,
     message: '実験室: 右ドラッグで地形を描く。数字キー / ホイールで武器を切り替え。',
   };
 }
@@ -72,8 +73,10 @@ function respawn(game: GameState): void {
   const spawn = spawnPoint(game.world);
   game.player.x = spawn.x;
   game.player.y = spawn.y;
+  game.player.velocityX = 0;
   game.player.velocityY = 0;
   game.projectiles = [];
+  game.burst = null;
 }
 
 /** regenerate the lab with new settings and put the player back at the spawn point */
@@ -162,15 +165,23 @@ function selectSlot(game: GameState, index: number): void {
   game.message = id ? `${index + 1}: ${weapons[id].name}` : `${index + 1}: (空き)`;
 }
 
-function useWeapon(game: GameState, aim: { x: number; y: number }): void {
+function useWeapon(game: GameState, aim: { x: number; y: number }, random: () => number): void {
   const id = game.slots[game.activeSlot];
   if (!id || game.cooldown > 0) return;
   const spec = weapons[id];
+  let cooldown = spec.cooldown;
   if (spec.kind === 'melee') {
     if (!withinRange(game, aim, spec.reach * scaleOf(game))) return;
     const broken = breakCircle(game, aim.x, aim.y, spec.radius, spec.power);
     addEffect(game, broken === 'empty' ? 'hit' : 'dig', aim.x, aim.y, broken);
     game.player.attackTicks = 8;
+  } else if (id === 'shotgun') {
+    if (game.burst) return;
+    const stats = fireShotgun(game, aim, random);
+    if (stats.burst > 1) {
+      game.burst = { left: stats.burst - 1, timer: stats.burstInterval };
+      cooldown = stats.burstInterval;
+    } else cooldown = stats.cooldown;
   } else if (spec.kind === 'place') {
     if (!withinRange(game, aim, spec.reach * scaleOf(game))) return;
     pour(game, aim.x, aim.y, spec.radius, spec.cell ?? 'water');
@@ -183,7 +194,39 @@ function useWeapon(game: GameState, aim: { x: number; y: number }): void {
     game.projectiles.push({ weapon: id, x: ox, y: oy, vx: (aim.x - ox) / time, vy: (aim.y - oy) / time - 0.5 * spec.gravity * (time + 1), age: 0 });
   }
   if (aim.x !== game.player.x) game.player.facing = aim.x < game.player.x ? -1 : 1;
-  game.cooldown = spec.cooldown;
+  game.cooldown = cooldown;
+}
+
+/** one shotgun shot: a cone of pellets, recoil opposite the aim, muzzle flash, handling slowdown.
+ * Recoil is tuned at lab scale (world height 480) and scaled with the world like jump velocity. */
+function fireShotgun(game: GameState, aim: { x: number; y: number }, random: () => number): ShotgunStats {
+  const stats = shotgunStats(game.shotgun);
+  const ox = game.player.x;
+  const oy = game.player.y - chestHeight;
+  const angle = Math.atan2(aim.y - oy, aim.x - ox);
+  for (let i = 0; i < stats.pellets; i++) {
+    const a = angle + (random() * 2 - 1) * stats.spread;
+    const speed = stats.speed * (0.92 + random() * 0.16);
+    game.projectiles.push({
+      weapon: 'shotgun', x: ox, y: oy,
+      vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, age: 0,
+      npcDamage: stats.npcDamage, terrainDamage: stats.terrainDamage,
+      power: stats.power, pierce: stats.pierce,
+      maxAge: Math.round(stats.range / stats.speed),
+      gravity: stats.gravity, incendiary: stats.incendiary,
+    });
+  }
+  const kick = stats.recoil * scaleOf(game) / 8;
+  game.player.velocityX -= Math.cos(angle) * kick;
+  game.player.velocityY -= Math.sin(angle) * kick * 0.8;
+  game.player.slowTicks = Math.max(game.player.slowTicks, stats.handling);
+  game.player.slowFactor = stats.moveWhileFiring;
+  game.player.attackTicks = 8;
+  const muzzleX = ox + Math.cos(angle) * 10;
+  const muzzleY = oy + Math.sin(angle) * 10;
+  addEffect(game, 'flash', muzzleX, muzzleY);
+  burst(game, muzzleX, muzzleY, '#ffd84a', 'spark', 6);
+  return stats;
 }
 
 /** fill the free cells (air, and gas for fire) within radius with a material; never overwrites ground */
@@ -197,37 +240,47 @@ function pour(game: GameState, cx: number, cy: number, radius: number, cell: Cel
   }
 }
 
-function impact(game: GameState, shot: Projectile, x: number, y: number): void {
+function impact(game: GameState, shot: Projectile, x: number, y: number, random: () => number): void {
   const spec = weapons[shot.weapon];
-  const broken = breakCircle(game, x, y, spec.radius, spec.power);
+  const radius = shot.terrainDamage !== undefined ? Math.max(1, Math.round(shot.terrainDamage)) : spec.radius;
+  const broken = breakCircle(game, x, y, radius, shot.power ?? spec.power);
   if (shot.weapon === 'bomb') {
     burst(game, x, y, '#ffdd76', 'spark', 32);
     addEffect(game, 'explode', x, y);
     ignite(game.world, x, y, spec.radius * 1.6);
     blastDamage(game, x, y, spec.radius, damage.bomb);
   } else {
-    addEffect(game, broken === 'empty' || shot.weapon === 'gun' ? 'hit' : 'dig', x, y, broken);
-    ignite(game.world, x, y, 2); // the spark of the hit lights gas right next to it
+    addEffect(game, broken === 'empty' || shot.weapon === 'gun' || shot.weapon === 'shotgun' ? 'hit' : 'dig', x, y, broken);
+    if (shot.incendiary) {
+      ignite(game.world, x, y, 4);
+      if (inBounds(game, x, y) && game.world[y][x] === 'empty' && random() < 0.5) game.world[y][x] = 'fire';
+    } else ignite(game.world, x, y, 2); // the spark of the hit lights gas right next to it
   }
 }
 
 /** move projectiles one cell at a time so fast shots cannot pass through thin walls */
-function moveProjectiles(game: GameState): void {
+function moveProjectiles(game: GameState, random: () => number): void {
   game.projectiles = game.projectiles.filter((shot) => {
-    shot.vy += weapons[shot.weapon].gravity;
+    shot.vy += shot.gravity ?? weapons[shot.weapon].gravity;
     shot.age += 1;
     const steps = Math.max(1, Math.ceil(Math.hypot(shot.vx, shot.vy)));
     for (let s = 0; s < steps; s++) {
       const nx = shot.x + shot.vx / steps;
       const ny = shot.y + shot.vy / steps;
       if (isSolid(game, Math.floor(nx), Math.floor(ny))) {
-        impact(game, shot, Math.floor(nx), Math.floor(ny));
+        impact(game, shot, Math.floor(nx), Math.floor(ny), random);
+        if ((shot.pierce ?? 0) > 0) {
+          shot.pierce = (shot.pierce ?? 0) - 1;
+          shot.x = nx;
+          shot.y = ny;
+          continue;
+        }
         return false;
       }
       shot.x = nx;
       shot.y = ny;
     }
-    return shot.age < 600;
+    return shot.age < (shot.maxAge ?? 600);
   });
 }
 
@@ -235,7 +288,24 @@ function movePlayer(game: GameState, input: GameInput): void {
   const scale = scaleOf(game);
   game.player.animationTick += 1;
   game.player.aleTicks = Math.max(0, game.player.aleTicks - 1);
-  game.player.speed = game.player.aleTicks > 0 ? 1.6 : 1;
+  game.player.slowTicks = Math.max(0, game.player.slowTicks - 1);
+  game.player.speed = (game.player.aleTicks > 0 ? 1.6 : 1) * (game.player.slowTicks > 0 ? game.player.slowFactor : 1);
+  if (game.player.velocityX !== 0) {
+    const nextX = game.player.x + game.player.velocityX;
+    const footY = Math.floor(game.player.y);
+    let moved = false;
+    for (let up = 0; up <= stepHeight; up++) {
+      if (!isSolid(game, Math.floor(nextX), footY - up)) {
+        game.player.x = nextX;
+        game.player.y -= up;
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) game.player.velocityX = 0;
+    game.player.velocityX *= 0.82;
+    if (Math.abs(game.player.velocityX) < 0.01) game.player.velocityX = 0;
+  }
   const direction = Math.sign(input.moveX ?? 0);
   if (direction !== 0) {
     game.player.facing = direction as -1 | 1;
@@ -309,10 +379,24 @@ export function updateGame(game: GameState, input: GameInput, random: () => numb
     game.message = `${tile === 'ore' ? '鉱石' : '木'}を採取しました。`;
   }
   game.cooldown = Math.max(0, game.cooldown - 1);
-  if (input.use) useWeapon(game, aim);
+  if (input.use) useWeapon(game, aim, random);
+  if (game.burst) {
+    game.burst.timer -= 1;
+    if (game.burst.timer <= 0) {
+      const stats = fireShotgun(game, aim, random);
+      game.burst.left -= 1;
+      if (game.burst.left > 0) {
+        game.burst.timer = stats.burstInterval;
+        game.cooldown = Math.max(game.cooldown, stats.burstInterval);
+      } else {
+        game.burst = null;
+        game.cooldown = stats.cooldown;
+      }
+    }
+  }
   if (input.drink && game.inventory.ale > 0) { game.inventory.ale -= 1; game.player.aleTicks = aleTicks; game.player.speed = 1.6; game.message = '酒で足が速くなった。'; }
   movePlayer(game, input);
-  moveProjectiles(game);
+  moveProjectiles(game, random);
   game.tick += 1;
   const fluidEvents = stepFluids(game.world, game.tick, random);
   for (const blast of fluidEvents.blasts) {

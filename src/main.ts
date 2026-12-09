@@ -1,7 +1,8 @@
 import { clearLab, craftRecipe, createGame, regenerate, updateGame } from './game';
 import { paint } from './lab';
 import { cameraOffset, cellSize, render } from './render';
-import type { Cell, GameInput, WeaponId } from './model';
+import type { BarrelId, Cell, EnchantmentId, GameInput, GripId, ModifierId, PartSlot, TriggerId, WeaponId } from './model';
+import { barrels, enchantments, grips, modifiers, shotgunStats, triggers, type PartSpec } from './shotgun';
 import { maxSlots, weaponIds, weapons } from './weapons';
 import './style.css';
 
@@ -66,6 +67,68 @@ function renderSlots(): void {
   }));
 }
 renderSlots();
+
+// ---------------------------------------------------------------- shotgun parts panel
+const shotgunParts = element<HTMLDivElement>('#shotgun-parts');
+const shotgunStatsOut = element<HTMLOutputElement>('#shotgun-stats');
+
+function showShotgunStats(): void {
+  const stats = shotgunStats(game.shotgun);
+  const spreadDeg = Math.round(stats.spread * 180 / Math.PI);
+  const burst = stats.burst > 1 ? `${stats.burst}点バースト（間隔${stats.burstInterval}）・リロード${stats.cooldown}` : `間隔${stats.cooldown}`;
+  const extras = [stats.pierce > 0 ? `貫通${stats.pierce}` : '', stats.incendiary ? '炎上' : ''].filter(Boolean).join('・');
+  shotgunStatsOut.value = `ペレット${stats.pellets} / 拡散±${spreadDeg}° / ${burst} / 反動${stats.recoil.toFixed(2)} / 対人${stats.npcDamage.toFixed(1)}×${stats.pellets} / 地形${stats.terrainDamage}（威力${stats.power}）${extras ? ` / ${extras}` : ''}`;
+}
+
+function partSelect<T extends string>(table: Record<T, PartSpec>, current: T, onChange: (value: T) => void): HTMLSelectElement {
+  const select = document.createElement('select');
+  for (const [value, spec] of Object.entries(table) as Array<[T, PartSpec]>) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = spec.name;
+    option.title = spec.note;
+    option.selected = value === current;
+    select.append(option);
+  }
+  select.addEventListener('change', () => { onChange(select.value as T); showShotgunStats(); select.blur(); });
+  return select;
+}
+
+function optionalSelect<T extends string>(table: Record<T, PartSpec>, current: T | undefined, onChange: (value: T | undefined) => void): HTMLSelectElement {
+  const select = document.createElement('select');
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = '（なし）';
+  none.selected = current === undefined;
+  select.append(none);
+  for (const [value, spec] of Object.entries(table) as Array<[T, PartSpec]>) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = spec.name;
+    option.title = spec.note;
+    option.selected = value === current;
+    select.append(option);
+  }
+  select.addEventListener('change', () => { onChange((select.value || undefined) as T | undefined); showShotgunStats(); select.blur(); });
+  return select;
+}
+
+const partSlots: Array<{ slot: PartSlot; label: string }> = [
+  { slot: 'barrel', label: 'バレル' },
+  { slot: 'trigger', label: 'トリガー' },
+  { slot: 'grip', label: 'グリップ' },
+];
+for (const { slot, label } of partSlots) {
+  const wrap = document.createElement('label');
+  wrap.textContent = `${label} `;
+  if (slot === 'barrel') wrap.append(partSelect<BarrelId>(barrels, game.shotgun.barrel, (value) => { game.shotgun.barrel = value; }));
+  if (slot === 'trigger') wrap.append(partSelect<TriggerId>(triggers, game.shotgun.trigger, (value) => { game.shotgun.trigger = value; }));
+  if (slot === 'grip') wrap.append(partSelect<GripId>(grips, game.shotgun.grip, (value) => { game.shotgun.grip = value; }));
+  wrap.append(optionalSelect<EnchantmentId>(enchantments, game.shotgun.enchantments[slot], (value) => { game.shotgun.enchantments[slot] = value; }));
+  wrap.append(optionalSelect<ModifierId>(modifiers, game.shotgun.modifiers[slot], (value) => { game.shotgun.modifiers[slot] = value; }));
+  shotgunParts.append(wrap);
+}
+showShotgunStats();
 element<HTMLButtonElement>('#slot-add').addEventListener('click', () => {
   if (game.slots.length < maxSlots) { game.slots.push(null); renderSlots(); }
 });
