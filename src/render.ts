@@ -1,9 +1,10 @@
-import type { Cell, Effect, GameState, Particle, PlayerMotion, Projectile, WeaponId } from './model';
+import type { Cell, Effect, EnemyMotion, GameState, Particle, PlayerMotion, Projectile, WeaponId } from './model';
 import { effectTicks, inReach, maxHealth } from './game';
 import { isTerrain } from './fluids';
 import { shotgunStats } from './shotgun';
 import { weapons } from './weapons';
 import playerUrl from './assets/game/player.png';
+import goblinUrl from './assets/game/goblin_melee.png';
 import effectsUrl from './assets/game/world_effects.png';
 import debrisUrl from './assets/game/terrain_debris.png';
 import stoneUrl from './assets/game/stone_projectile.png';
@@ -15,6 +16,7 @@ import mossUrl from './assets/game/terrain_moss_rock.png';
 
 export const cellSize = 1;
 const playerCell = { w: 16, h: 24, feet: 22 }; // feet = row of the soles inside a cell
+const goblinCell = { w: 16, h: 20, feet: 18 }; // goblin_melee.json: 16x20 cells, soles at row 18..19
 const effectCell = 16;
 const debrisCell = 8;
 const shotCell = 8;
@@ -53,7 +55,7 @@ function image(url: string): HTMLImageElement {
   return img;
 }
 
-const sheets = { player: image(playerUrl), effects: image(effectsUrl), debris: image(debrisUrl), stone: image(stoneUrl), bullet: image(bulletUrl) };
+const sheets = { player: image(playerUrl), goblin: image(goblinUrl), effects: image(effectsUrl), debris: image(debrisUrl), stone: image(stoneUrl), bullet: image(bulletUrl) };
 const textures: Partial<Record<Material, Texture>> = {};
 
 function loadTexture(url: string, key: Material): void {
@@ -469,6 +471,37 @@ function playerFrame(motion: PlayerMotion, frame: number): number {
   return 0;
 }
 
+function goblinFrame(motion: EnemyMotion, frame: number): number {
+  // goblin_melee.png (goblin_melee.json): 0 idle, 1-4 walk (0/2/4/6), 5-6 attack (2/5), 7 die/hurt
+  if (motion === 'walk') return 1 + frame;
+  if (motion === 'attack') return 5 + frame;
+  if (motion === 'hurt') return 7;
+  return 0;
+}
+
+function drawEnemies(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
+  if (!ready(sheets.goblin)) return;
+  for (const enemy of game.enemies) {
+    const x = Math.floor(enemy.x - cameraX);
+    const y = Math.floor(enemy.y) - goblinCell.feet;
+    const frame = goblinFrame(enemy.motion, enemy.motionFrame);
+    const sx = (frame % 4) * goblinCell.w;
+    const sy = Math.floor(frame / 4) * goblinCell.h;
+    ctx.save();
+    ctx.translate(x, 0);
+    if (enemy.facing < 0) ctx.scale(-1, 1);
+    ctx.drawImage(sheets.goblin, sx, sy, goblinCell.w, goblinCell.h, -goblinCell.w / 2, y, goblinCell.w, goblinCell.h);
+    ctx.restore();
+    if (enemy.health < enemy.maxHealth) {
+      const barWidth = 12;
+      ctx.fillStyle = '#2a1418';
+      ctx.fillRect(x - barWidth / 2, y - 3, barWidth, 2);
+      ctx.fillStyle = enemy.hurtTicks > 5 ? '#ffffff' : '#d84a38';
+      ctx.fillRect(x - barWidth / 2, y - 3, Math.max(1, Math.ceil(barWidth * (enemy.health / enemy.maxHealth))), 2);
+    }
+  }
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
   if (!ready(sheets.player)) return;
   const x = Math.floor(game.player.x - cameraX);
@@ -637,6 +670,7 @@ export function render(ctx: CanvasRenderingContext2D, game: GameState, aim?: { x
   ctx.putImageData(image, 0, 0);
   ctx.imageSmoothingEnabled = false;
   drawGlow(ctx, game, cameraX);
+  drawEnemies(ctx, game, cameraX);
   drawPlayer(ctx, game, cameraX);
   drawProjectiles(ctx, game.projectiles, cameraX);
   drawParticles(ctx, game.particles, cameraX);

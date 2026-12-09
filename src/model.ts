@@ -1,6 +1,8 @@
 export type Cell = 'empty' | 'dirt' | 'sand' | 'stone' | 'moss' | 'wood' | 'ore' | 'water' | 'gas' | 'fire';
 export type Item = 'wood' | 'ore' | 'grain' | 'bomb' | 'ale' | 'weapon';
 export type PlayerMotion = 'idle' | 'walk' | 'jump' | 'attack' | 'hurt';
+export type EnemyState = 'wander' | 'chase' | 'attack';
+export type EnemyMotion = 'idle' | 'walk' | 'attack' | 'hurt';
 export type WeaponId = 'pickaxe' | 'hammer' | 'bomb' | 'gun' | 'shotgun' | 'sling' | 'water' | 'sand' | 'gas' | 'fire';
 
 /** shotgun part slots (wiki decision: barrel = range/spread/penetration, trigger = fire rate/burst/reload,
@@ -44,6 +46,26 @@ export interface Player {
   slowFactor: number;
 }
 
+export interface Enemy {
+  id: number;
+  x: number;
+  y: number;
+  velocityY: number;
+  facing: -1 | 1;
+  health: number;
+  maxHealth: number;
+  state: EnemyState;
+  wanderMove: -1 | 0 | 1;
+  wanderTicks: number;
+  alertTicks: number;
+  attackCooldown: number;
+  attackTicks: number;
+  hurtTicks: number;
+  animationTick: number;
+  motion: EnemyMotion;
+  motionFrame: number;
+}
+
 export interface Particle {
   x: number;
   y: number;
@@ -85,6 +107,8 @@ export interface Projectile {
   maxAge?: number;
   gravity?: number;
   incendiary?: boolean;
+  /** enemy ids already hit by a piercing shot so it does not damage the same target twice */
+  hitEnemies?: number[];
 }
 
 /** terrain generator settings: seed, and density = share of the lab filled with terrain (0-1) */
@@ -96,6 +120,8 @@ export interface LabSettings {
 export interface GameState {
   world: Cell[][];
   player: Player;
+  enemies: Enemy[];
+  nextEnemyId: number;
   inventory: Inventory;
   particles: Particle[];
   effects: Effect[];

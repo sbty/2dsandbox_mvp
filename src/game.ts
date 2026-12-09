@@ -1,7 +1,7 @@
 import { canCraft, craft, recipes } from './crafting';
 import { ignite, isTerrain, stepFluids } from './fluids';
-import { clearTerrain, defaultLab, generateTerrain, hardness, spawnPoint } from './lab';
-import type { Cell, EffectKind, GameInput, GameState, Inventory, LabSettings, Particle, ParticleKind, Projectile } from './model';
+import { clearTerrain, defaultLab, generateTerrain, hardness, mulberry32, spawnPoint } from './lab';
+import type { Cell, EffectKind, Enemy, GameInput, GameState, Inventory, LabSettings, Particle, ParticleKind, Projectile } from './model';
 import { defaultShotgunBuild, shotgunStats, type ShotgunStats } from './shotgun';
 import { defaultSlots, weapons } from './weapons';
 
@@ -27,6 +27,29 @@ export const aleTicks = 600;
 /** ticks each effect stays on screen */
 export const effectTicks: Record<EffectKind, number> = { explode: 20, hit: 6, dig: 10, pickup: 16, flash: 4 };
 
+/** tuning table for lab goblins (positions and ranges in world cells; speeds match player speed units) */
+export const goblinSpec = {
+  count: 3,
+  halfWidth: 4,
+  height: 16,
+  chestHeight: 9,
+  maxHealth: 30,
+  wanderSpeed: 0.35,
+  chaseSpeed: 0.65,
+  stepHeight: 4,
+  jumpVelocity: -0.68,
+  senseRange: 140,
+  attackRange: 14,
+  attackDamage: 12,
+  attackCooldown: 45,
+  attackAnimTicks: 14,
+  alertMemoryTicks: 90,
+  wanderMinTicks: 35,
+  wanderMaxTicks: 95,
+  minSpawnDistance: 140,
+  minEnemyGap: 48,
+} as const;
+
 function scaleOf(game: GameState): number {
   return Math.max(1, Math.floor(game.world.length / 60));
 }
@@ -36,13 +59,16 @@ export function createGame(width = 768, height = 480, settings: LabSettings = de
   const world = Array.from({ length: height }, () => Array.from({ length: width }, (): Cell => 'empty'));
   generateTerrain(world, settings);
   const spawn = spawnPoint(world);
-  return {
+  const game: GameState = {
     world,
     player: { x: spawn.x, y: spawn.y, velocityX: 0, velocityY: 0, facing: 1, motion: 'idle', motionFrame: 0, animationTick: 0, attackTicks: 0, speed: 1, aleTicks: 0, weaponLevel: 0, health: maxHealth, hurtTicks: 0, slowTicks: 0, slowFactor: 1 },
+    enemies: [], nextEnemyId: 1,
     inventory: initialInventory(), particles: [], effects: [], projectiles: [],
     slots: [...defaultSlots], activeSlot: 0, cooldown: 0, shotgun: defaultShotgunBuild(), burst: null, lab: { ...settings }, tick: 0,
     message: '実験室: 右ドラッグで地形を描く。数字キー / ホイールで武器を切り替え。',
   };
+  spawnEnemies(game);
+  return game;
 }
 
 function hurt(game: GameState, amount: number): void {
@@ -55,10 +81,15 @@ function hurt(game: GameState, amount: number): void {
   game.message = '倒れた… 開始地点に戻ります。';
 }
 
-/** blast damage to the player: full at the centre, none beyond twice the blast radius (measured to the chest) */
+/** blast damage to the player and nearby enemies: full at the centre, none beyond twice the blast radius */
 function blastDamage(game: GameState, x: number, y: number, radius: number, most: number): void {
   const d = Math.hypot(game.player.x - x, game.player.y - chestHeight - y);
   hurt(game, most * Math.max(0, 1 - d / (2 * radius)));
+  for (const enemy of game.enemies) {
+    const ed = Math.hypot(enemy.x - x, enemy.y - goblinSpec.chestHeight - y);
+    const amount = most * Math.max(0, 1 - ed / (2 * radius));
+    if (amount > 0) hurtEnemy(game, enemy, amount, x, y);
+  }
 }
 
 /** fire anywhere on the player's body (about 7 cells wide, 20 tall) */
@@ -77,6 +108,7 @@ function respawn(game: GameState): void {
   game.player.velocityY = 0;
   game.projectiles = [];
   game.burst = null;
+  for (const enemy of game.enemies) enemy.attackCooldown = Math.max(enemy.attackCooldown, 30);
 }
 
 /** regenerate the lab with new settings and put the player back at the spawn point */
@@ -84,11 +116,13 @@ export function regenerate(game: GameState, settings: LabSettings): void {
   game.lab = { ...settings };
   generateTerrain(game.world, game.lab);
   respawn(game);
+  spawnEnemies(game);
   game.message = `地形を生成しました（シード ${settings.seed}、密度 ${Math.round(settings.density * 100)}%）。`;
 }
 
 export function clearLab(game: GameState, keepFloor: boolean): void {
   clearTerrain(game.world, keepFloor);
+  game.enemies = [];
   if (keepFloor) respawn(game);
   game.message = keepFloor ? '地形を消去しました（床を残す）。' : '地形を消去しました。';
 }
@@ -99,6 +133,118 @@ function inBounds(game: GameState, x: number, y: number): boolean {
 
 function isSolid(game: GameState, x: number, y: number): boolean {
   return !inBounds(game, x, y) || isTerrain(game.world[y][x]);
+}
+
+/** whether a body rectangle anchored at foot (x, y) overlaps any solid terrain cell */
+function rectBlocked(game: GameState, x: number, y: number, halfWidth: number, height: number): boolean {
+  const left = Math.floor(x - halfWidth);
+  const right = Math.floor(x + halfWidth);
+  const bottom = Math.floor(y + 0.95);
+  const top = bottom - height + 1;
+  for (let cy = top; cy <= bottom; cy++) {
+    for (let cx = left; cx <= right; cx++) {
+      if (isSolid(game, cx, cy)) return true;
+    }
+  }
+  return false;
+}
+
+function hasLineOfSight(game: GameState, x0: number, y0: number, x1: number, y1: number): boolean {
+  const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
+  for (let s = 1; s < steps; s++) {
+    const t = s / steps;
+    if (isSolid(game, Math.floor(x0 + (x1 - x0) * t), Math.floor(y0 + (y1 - y0) * t))) return false;
+  }
+  return true;
+}
+
+/** place one goblin at foot (x, y) and add it to the lab */
+export function spawnGoblin(game: GameState, x: number, y: number, facing: -1 | 1 = -1): Enemy {
+  const enemy: Enemy = {
+    id: game.nextEnemyId++,
+    x,
+    y,
+    velocityY: 0,
+    facing,
+    health: goblinSpec.maxHealth,
+    maxHealth: goblinSpec.maxHealth,
+    state: 'wander',
+    wanderMove: facing,
+    wanderTicks: goblinSpec.wanderMinTicks,
+    alertTicks: 0,
+    attackCooldown: 0,
+    attackTicks: 0,
+    hurtTicks: 0,
+    animationTick: 0,
+    motion: 'idle',
+    motionFrame: 0,
+  };
+  game.enemies.push(enemy);
+  return enemy;
+}
+
+function enemyTouchingFire(game: GameState, x: number, y: number): boolean {
+  const ex = Math.floor(x);
+  const ey = Math.floor(y);
+  for (let cy = ey - goblinSpec.height + 1; cy <= ey; cy++) {
+    for (let cx = ex - 3; cx <= ex + 3; cx++) {
+      if (game.world[cy]?.[cx] === 'fire') return true;
+    }
+  }
+  return false;
+}
+
+/** spawn a small group of goblins on open cave floors away from the player's spawn point */
+function spawnEnemies(game: GameState): void {
+  game.enemies = [];
+  const height = game.world.length;
+  const width = game.world[0].length;
+  if (height < goblinSpec.height + 6 || width < 60) return;
+  const spawn = spawnPoint(game.world);
+  const minDist = Math.min(goblinSpec.minSpawnDistance, Math.max(45, Math.floor(width * 0.3)));
+  const minGap = Math.min(goblinSpec.minEnemyGap, Math.max(16, Math.floor(width * 0.12)));
+  const targetCount = Math.min(goblinSpec.count, Math.max(1, Math.floor(width / 160)));
+  const random = mulberry32(game.lab.seed * 3571 + 97);
+  const minX = goblinSpec.halfWidth + 2;
+  const maxX = width - goblinSpec.halfWidth - 3;
+  if (maxX <= minX) return;
+
+  const canStand = (x: number, y: number): boolean =>
+    Math.hypot(x - spawn.x, y - spawn.y) >= minDist &&
+    isSolid(game, x, y + 1) &&
+    !rectBlocked(game, x, y, goblinSpec.halfWidth, goblinSpec.height) &&
+    !enemyTouchingFire(game, x, y) &&
+    game.enemies.every((other) => Math.hypot(other.x - x, other.y - y) >= minGap);
+
+  const tryColumn = (x: number, startY: number): boolean => {
+    const minY = goblinSpec.height + 1;
+    const spanY = height - 2 - minY;
+    if (spanY <= 0) return false;
+    for (let dy = 0; dy < spanY; dy++) {
+      const y = minY + ((startY + dy) % spanY);
+      if (canStand(x, y)) {
+        const g = spawnGoblin(game, x, y, random() < 0.5 ? -1 : 1);
+        g.wanderTicks = goblinSpec.wanderMinTicks + Math.floor(random() * (goblinSpec.wanderMaxTicks - goblinSpec.wanderMinTicks + 1));
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const bandStart = Math.min(maxX, Math.max(minX, Math.floor(spawn.x + minDist * 0.5)));
+  const bandWidth = Math.max(1, Math.floor((maxX - bandStart + 1) / targetCount));
+  for (let b = 0; b < targetCount; b++) {
+    const left = bandStart + b * bandWidth;
+    const right = b === targetCount - 1 ? maxX : Math.min(maxX, left + bandWidth - 1);
+    if (right < left) continue;
+    for (let attempt = 0; attempt < 36; attempt++) {
+      const x = left + Math.floor(random() * (right - left + 1));
+      if (tryColumn(x, Math.floor(random() * height))) break;
+    }
+  }
+  for (let x = maxX; game.enemies.length < targetCount && x >= minX; x -= 4) {
+    tryColumn(x, Math.floor(random() * height));
+  }
 }
 
 function particleKind(cell: Cell): ParticleKind {
@@ -173,7 +319,18 @@ function useWeapon(game: GameState, aim: { x: number; y: number }, random: () =>
   if (spec.kind === 'melee') {
     if (!withinRange(game, aim, spec.reach * scaleOf(game))) return;
     const broken = breakCircle(game, aim.x, aim.y, spec.radius, spec.power);
-    addEffect(game, broken === 'empty' ? 'hit' : 'dig', aim.x, aim.y, broken);
+    let hitEnemy = false;
+    for (const enemy of game.enemies) {
+      if (enemy.health <= 0) continue;
+      const nearX = Math.max(enemy.x - goblinSpec.halfWidth, Math.min(aim.x, enemy.x + goblinSpec.halfWidth));
+      const nearY = Math.max(enemy.y - goblinSpec.height, Math.min(aim.y, enemy.y));
+      if (Math.hypot(aim.x - nearX, aim.y - nearY) <= spec.radius + 1 &&
+          hasLineOfSight(game, game.player.x, game.player.y - chestHeight, enemy.x, enemy.y - goblinSpec.chestHeight)) {
+        hurtEnemy(game, enemy, spec.npcDamage, aim.x, aim.y);
+        hitEnemy = true;
+      }
+    }
+    addEffect(game, broken === 'empty' || hitEnemy ? 'hit' : 'dig', aim.x, aim.y, broken);
     game.player.attackTicks = 8;
   } else if (id === 'shotgun') {
     if (game.burst) return;
@@ -258,7 +415,29 @@ function impact(game: GameState, shot: Projectile, x: number, y: number, random:
   }
 }
 
-/** move projectiles one cell at a time so fast shots cannot pass through thin walls */
+function hurtEnemy(game: GameState, enemy: Enemy, amount: number, hitX = enemy.x, hitY = enemy.y - goblinSpec.chestHeight): void {
+  if (amount <= 0 || enemy.health <= 0) return;
+  enemy.health = Math.max(0, enemy.health - amount);
+  enemy.hurtTicks = Math.max(enemy.hurtTicks, 10);
+  enemy.alertTicks = goblinSpec.alertMemoryTicks;
+  if (enemy.health <= 0) {
+    addEffect(game, 'hit', enemy.x, enemy.y - goblinSpec.chestHeight);
+    burst(game, enemy.x, enemy.y - goblinSpec.chestHeight, '#7fa34a', 'dirt', 14);
+    burst(game, hitX, hitY, '#ffd84a', 'spark', 6);
+  }
+}
+
+function enemyAt(game: GameState, x: number, y: number, skipIds?: number[]): Enemy | undefined {
+  for (const enemy of game.enemies) {
+    if (enemy.health <= 0 || skipIds?.includes(enemy.id)) continue;
+    if (Math.abs(x - enemy.x) <= goblinSpec.halfWidth + 1 && y >= enemy.y - goblinSpec.height && y <= enemy.y + 1) {
+      return enemy;
+    }
+  }
+  return undefined;
+}
+
+/** move projectiles one cell at a time so fast shots cannot pass through thin walls or enemies */
 function moveProjectiles(game: GameState, random: () => number): void {
   game.projectiles = game.projectiles.filter((shot) => {
     shot.vy += shot.gravity ?? weapons[shot.weapon].gravity;
@@ -271,6 +450,31 @@ function moveProjectiles(game: GameState, random: () => number): void {
         impact(game, shot, Math.floor(nx), Math.floor(ny), random);
         if ((shot.pierce ?? 0) > 0) {
           shot.pierce = (shot.pierce ?? 0) - 1;
+          shot.x = nx;
+          shot.y = ny;
+          continue;
+        }
+        return false;
+      }
+      const hit = enemyAt(game, nx, ny, shot.hitEnemies);
+      if (hit) {
+        if (shot.weapon === 'bomb') {
+          impact(game, shot, Math.floor(nx), Math.floor(ny), random);
+          return false;
+        }
+        const npcDamage = shot.npcDamage ?? weapons[shot.weapon].npcDamage;
+        hurtEnemy(game, hit, npcDamage, nx, ny);
+        addEffect(game, 'hit', nx, ny);
+        burst(game, nx, ny, '#ffd84a', 'spark', 4);
+        const tx = Math.floor(nx);
+        const ty = Math.floor(ny);
+        if (shot.incendiary) {
+          ignite(game.world, tx, ty, 4);
+          if (inBounds(game, tx, ty) && game.world[ty][tx] === 'empty' && random() < 0.5) game.world[ty][tx] = 'fire';
+        } else ignite(game.world, tx, ty, 2);
+        if ((shot.pierce ?? 0) > 0) {
+          shot.pierce = (shot.pierce ?? 0) - 1;
+          shot.hitEnemies = [...(shot.hitEnemies ?? []), hit.id];
           shot.x = nx;
           shot.y = ny;
           continue;
@@ -366,6 +570,148 @@ function respawnIfBuried(game: GameState): void {
   respawn(game);
 }
 
+/** climb out when buried by brush or falling sand; remove only if completely entombed with no air pocket nearby */
+function unburyEnemy(game: GameState, enemy: Enemy): boolean {
+  if (!rectBlocked(game, enemy.x, enemy.y, goblinSpec.halfWidth, goblinSpec.height)) return true;
+  for (let y = Math.floor(enemy.y); y > goblinSpec.height; y--) {
+    if (!rectBlocked(game, enemy.x, y, goblinSpec.halfWidth, goblinSpec.height)) {
+      enemy.y = y;
+      enemy.velocityY = 0;
+      return true;
+    }
+  }
+  for (let offset = 1; offset <= 24; offset++) {
+    for (const dir of [-1, 1] as const) {
+      const nx = enemy.x + dir * offset;
+      for (let y = Math.floor(enemy.y); y > goblinSpec.height; y--) {
+        if (!rectBlocked(game, nx, y, goblinSpec.halfWidth, goblinSpec.height)) {
+          enemy.x = nx;
+          enemy.y = y;
+          enemy.velocityY = 0;
+          return true;
+        }
+      }
+    }
+  }
+  enemy.health = 0;
+  return false;
+}
+
+function ledgeAhead(game: GameState, enemy: Enemy, dir: -1 | 1): boolean {
+  const probeX = Math.floor(enemy.x + dir * (goblinSpec.halfWidth + 2));
+  const footY = Math.floor(enemy.y);
+  for (let down = 1; down <= goblinSpec.stepHeight + 2; down++) {
+    if (isSolid(game, probeX, footY + down)) return true;
+  }
+  return false;
+}
+
+function stepEnemies(game: GameState, random: () => number): void {
+  const scale = scaleOf(game);
+  for (const enemy of game.enemies) {
+    if (enemy.health <= 0 || !unburyEnemy(game, enemy)) continue;
+    enemy.animationTick += 1;
+    enemy.attackCooldown = Math.max(0, enemy.attackCooldown - 1);
+    enemy.attackTicks = Math.max(0, enemy.attackTicks - 1);
+    enemy.hurtTicks = Math.max(0, enemy.hurtTicks - 1);
+
+    const dx = game.player.x - enemy.x;
+    const dy = (game.player.y - chestHeight) - (enemy.y - goblinSpec.chestHeight);
+    const dist = Math.hypot(dx, dy);
+    const canSee = dist <= goblinSpec.senseRange &&
+      hasLineOfSight(game, enemy.x, enemy.y - goblinSpec.chestHeight, game.player.x, game.player.y - chestHeight);
+    if (canSee) enemy.alertTicks = goblinSpec.alertMemoryTicks;
+    else enemy.alertTicks = Math.max(0, enemy.alertTicks - 1);
+
+    const onGround = rectBlocked(game, enemy.x, enemy.y + 0.1, goblinSpec.halfWidth, goblinSpec.height);
+    let moveDir: -1 | 0 | 1 = 0;
+    if (dist <= goblinSpec.attackRange && canSee) {
+      enemy.state = 'attack';
+      if (dx !== 0) enemy.facing = dx < 0 ? -1 : 1;
+      if (enemy.attackCooldown <= 0) {
+        hurt(game, goblinSpec.attackDamage);
+        addEffect(game, 'hit', game.player.x, game.player.y - chestHeight);
+        enemy.attackCooldown = goblinSpec.attackCooldown;
+        enemy.attackTicks = goblinSpec.attackAnimTicks;
+      }
+    } else if (canSee || (enemy.alertTicks > 0 && dist <= goblinSpec.senseRange * 1.25)) {
+      enemy.state = 'chase';
+      moveDir = Math.abs(dx) > 2 ? (dx < 0 ? -1 : 1) : 0;
+    } else {
+      enemy.state = 'wander';
+      enemy.wanderTicks -= 1;
+      if (enemy.wanderTicks <= 0) {
+        enemy.wanderTicks = goblinSpec.wanderMinTicks + Math.floor(random() * (goblinSpec.wanderMaxTicks - goblinSpec.wanderMinTicks + 1));
+        const roll = random();
+        enemy.wanderMove = roll < 0.25 ? 0 : roll < 0.625 ? -1 : 1;
+      }
+      if (enemy.wanderMove !== 0 && onGround && !ledgeAhead(game, enemy, enemy.wanderMove)) {
+        enemy.wanderMove = (-enemy.wanderMove) as -1 | 1;
+      }
+      moveDir = enemy.wanderMove;
+    }
+
+    let movedX = false;
+    if (moveDir !== 0) {
+      enemy.facing = moveDir;
+      const speed = enemy.state === 'chase' ? goblinSpec.chaseSpeed : goblinSpec.wanderSpeed;
+      const stepX = moveDir * speed * 0.1 * scale;
+      for (let up = 0; up <= goblinSpec.stepHeight; up++) {
+        if (!rectBlocked(game, enemy.x, enemy.y - up, goblinSpec.halfWidth, goblinSpec.height) &&
+            !rectBlocked(game, enemy.x + stepX, enemy.y - up, goblinSpec.halfWidth, goblinSpec.height)) {
+          enemy.x += stepX;
+          enemy.y -= up;
+          movedX = true;
+          break;
+        }
+      }
+      if (!movedX && enemy.state === 'wander') {
+        enemy.wanderMove = (-moveDir) as -1 | 1;
+        enemy.facing = enemy.wanderMove;
+      }
+    }
+
+    const tileX = Math.floor(enemy.x);
+    const tileY = Math.floor(enemy.y);
+    const swimming = game.world[tileY]?.[tileX] === 'water';
+    if (!movedX && moveDir !== 0 && enemy.state === 'chase') {
+      if (onGround) enemy.velocityY = goblinSpec.jumpVelocity * scale;
+      else if (swimming) enemy.velocityY = goblinSpec.jumpVelocity * scale * buoyancy.stroke;
+    }
+    enemy.velocityY += gravity * scale * (swimming ? buoyancy.gravity : 1);
+    if (swimming) enemy.velocityY *= buoyancy.drag;
+    const stepsY = Math.max(1, Math.ceil(Math.abs(enemy.velocityY) * 2));
+    const stepY = enemy.velocityY / stepsY;
+    for (let s = 0; s < stepsY; s++) {
+      if (rectBlocked(game, enemy.x, enemy.y + stepY, goblinSpec.halfWidth, goblinSpec.height)) {
+        if (stepY > 0) {
+          const snapY = Math.floor(enemy.y + stepY + 0.95) - 1;
+          if (!rectBlocked(game, enemy.x, snapY, goblinSpec.halfWidth, goblinSpec.height)) enemy.y = snapY;
+        }
+        enemy.velocityY = 0;
+        break;
+      }
+      enemy.y += stepY;
+    }
+
+    if (enemyTouchingFire(game, enemy.x, enemy.y)) hurtEnemy(game, enemy, damage.fire);
+
+    if (enemy.hurtTicks > 0) {
+      enemy.motion = 'hurt';
+      enemy.motionFrame = 0;
+    } else if (enemy.attackTicks > 0) {
+      enemy.motion = 'attack';
+      enemy.motionFrame = enemy.attackTicks > goblinSpec.attackAnimTicks / 2 ? 0 : 1;
+    } else if (movedX) {
+      enemy.motion = 'walk';
+      enemy.motionFrame = Math.floor(enemy.animationTick / 6) % 4;
+    } else {
+      enemy.motion = 'idle';
+      enemy.motionFrame = 0;
+    }
+  }
+}
+
 export function updateGame(game: GameState, input: GameInput, random: () => number = Math.random): void {
   const scale = scaleOf(game);
   const aim = target(input, game);
@@ -397,6 +743,7 @@ export function updateGame(game: GameState, input: GameInput, random: () => numb
   if (input.drink && game.inventory.ale > 0) { game.inventory.ale -= 1; game.player.aleTicks = aleTicks; game.player.speed = 1.6; game.message = '酒で足が速くなった。'; }
   movePlayer(game, input);
   moveProjectiles(game, random);
+  stepEnemies(game, random);
   game.tick += 1;
   const fluidEvents = stepFluids(game.world, game.tick, random);
   for (const blast of fluidEvents.blasts) {
@@ -415,6 +762,7 @@ export function updateGame(game: GameState, input: GameInput, random: () => numb
     });
   }
   if (touchingFire(game)) hurt(game, damage.fire);
+  game.enemies = game.enemies.filter((enemy) => enemy.health > 0);
   game.effects = game.effects.filter((effect) => ++effect.age < effectTicks[effect.kind]);
   game.particles = game.particles.filter((particle: Particle) => {
     particle.x += particle.vx;
