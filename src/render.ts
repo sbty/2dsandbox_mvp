@@ -17,6 +17,9 @@ import mossUrl from './assets/game/terrain_moss_rock.png';
 export const cellSize = 1;
 const playerCell = { w: 16, h: 24, feet: 22 }; // feet = row of the soles inside a cell
 const goblinCell = { w: 16, h: 20, feet: 18 }; // goblin_melee.json: 16x20 cells, soles at row 18..19
+// characters are drawn larger than their sheet cells so they read in the dark cave;
+// visual only -- collision (playerBody / goblinSpec) is unchanged, soles stay on the same point
+const characterScale = 2;
 const effectCell = 16;
 const debrisCell = 8;
 const shotCell = 8;
@@ -483,17 +486,19 @@ function drawEnemies(ctx: CanvasRenderingContext2D, game: GameState, cameraX: nu
   if (!ready(sheets.goblin)) return;
   for (const enemy of game.enemies) {
     const x = Math.floor(enemy.x - cameraX);
-    const y = Math.floor(enemy.y) - goblinCell.feet;
+    const w = goblinCell.w * characterScale;
+    const h = goblinCell.h * characterScale;
+    const y = Math.floor(enemy.y) - goblinCell.feet * characterScale;
     const frame = goblinFrame(enemy.motion, enemy.motionFrame);
     const sx = (frame % 4) * goblinCell.w;
     const sy = Math.floor(frame / 4) * goblinCell.h;
     ctx.save();
     ctx.translate(x, 0);
     if (enemy.facing < 0) ctx.scale(-1, 1);
-    ctx.drawImage(sheets.goblin, sx, sy, goblinCell.w, goblinCell.h, -goblinCell.w / 2, y, goblinCell.w, goblinCell.h);
+    ctx.drawImage(sheets.goblin, sx, sy, goblinCell.w, goblinCell.h, -w / 2, y, w, h);
     ctx.restore();
     if (enemy.health < enemy.maxHealth) {
-      const barWidth = 12;
+      const barWidth = 12 * characterScale;
       ctx.fillStyle = '#2a1418';
       ctx.fillRect(x - barWidth / 2, y - 3, barWidth, 2);
       ctx.fillStyle = enemy.hurtTicks > 5 ? '#ffffff' : '#d84a38';
@@ -505,7 +510,9 @@ function drawEnemies(ctx: CanvasRenderingContext2D, game: GameState, cameraX: nu
 function drawPlayer(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
   if (!ready(sheets.player)) return;
   const x = Math.floor(game.player.x - cameraX);
-  const y = Math.floor(game.player.y) - playerCell.feet;
+  const w = playerCell.w * characterScale;
+  const h = playerCell.h * characterScale;
+  const y = Math.floor(game.player.y) - playerCell.feet * characterScale;
   const frame = playerFrame(game.player.motion, game.player.motionFrame);
   const sx = (frame % 4) * playerCell.w;
   const sy = Math.floor(frame / 4) * playerCell.h;
@@ -514,7 +521,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, game: GameState, cameraX: num
   if (game.player.blinkTicks > 0 && Math.floor(game.player.animationTick / damageBlink.intervalTicks) % 2 === 1) ctx.globalAlpha = 0.2;
   ctx.translate(x, 0);
   if (game.player.facing < 0) ctx.scale(-1, 1);
-  ctx.drawImage(sheets.player, sx, sy, playerCell.w, playerCell.h, -playerCell.w / 2, y, playerCell.w, playerCell.h);
+  ctx.drawImage(sheets.player, sx, sy, playerCell.w, playerCell.h, -w / 2, y, w, h);
   ctx.restore();
 }
 
