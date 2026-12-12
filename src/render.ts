@@ -19,7 +19,7 @@ const playerCell = { w: 16, h: 24, feet: 22 }; // feet = row of the soles inside
 const goblinCell = { w: 16, h: 20, feet: 18 }; // goblin_melee.json: 16x20 cells, soles at row 18..19
 // characters are drawn larger than their sheet cells so they read in the dark cave;
 // visual only -- collision (playerBody / goblinSpec) is unchanged, soles stay on the same point
-const characterScale = 1.5;
+const characterScale = 2;
 const effectCell = 16;
 const debrisCell = 8;
 const shotCell = 8;

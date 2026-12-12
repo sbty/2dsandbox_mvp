@@ -172,7 +172,7 @@ export function canCraft(inventory: Inventory, recipe: Recipe): boolean {
 - 調整する数値は、名前付きの定数か表にまとめる（`weapons.ts`、`game.ts` の `damage` など）。
 - 型は `type` / `interface` を使い、`any` を使わない。
 - UI 文字列は日本語にする。
-- 描画は暗い背景と、等倍のピクセルを保つ表示にする（Canvas は整数倍率で拡大し、`image-rendering: pixelated`）。ただし主人公とゴブリンのスプライトは、暗闇で読み取れるようシートのセルに対して 1.5 倍（`render.ts` の `characterScale`）で描く。見た目だけの変更で、当たり判定は変えない。
+- 描画は暗い背景と、等倍のピクセルを保つ表示にする（Canvas は整数倍率で拡大し、`image-rendering: pixelated`）。ただし主人公とゴブリンのスプライトは、暗闇で読み取れるようシートのセルに対して 2 倍（`render.ts` の `characterScale`）で描く。見た目だけの変更で、当たり判定は変えない。
 
 ## Testing Strategy
 
