@@ -1,6 +1,7 @@
 import type { Cell, Effect, EnemyMotion, GameState, Particle, PlayerMotion, Projectile, WeaponId } from './model';
-import { damageBlink, effectTicks, inReach, maxHealth } from './game';
+import { damageBlink, effectTicks, inReach, nearMerchant } from './game';
 import { isTerrain } from './fluids';
+import { talentEffects } from './shop';
 import { shotgunStats } from './shotgun';
 import { weapons } from './weapons';
 import playerUrl from './assets/game/player.png';
@@ -221,9 +222,12 @@ function buildLight(game: GameState, cameraX: number, width: number, height: num
     if (sg > g[at]) g[at] = sg;
     if (sb > b[at]) b[at] = sb;
   };
-  // the player's lantern, with a gentle flicker
+  // the player's lantern, with a gentle flicker (the lantern talent makes it stronger)
   const flicker = 1 + 0.04 * Math.sin(game.tick * 0.35) + 0.03 * Math.sin(game.tick * 1.7);
-  addSource(game.player.x - cameraX, game.player.y - 12, lighting.lantern.color, lighting.lantern.intensity * flicker);
+  const lanternBoost = 1 + talentEffects.lanternLight * game.talents.lantern;
+  addSource(game.player.x - cameraX, game.player.y - 12, lighting.lantern.color, lighting.lantern.intensity * lanternBoost * flicker);
+  // the merchant keeps a small lamp burning so the shop is findable in the dark
+  addSource(game.merchant.x - cameraX, game.merchant.y - 14, lighting.lantern.color, 0.85);
   for (let k = 0; k < fireSpots.length; k += 2) addSource(fireSpots[k] - cameraX, fireSpots[k + 1], lighting.fire.color, lighting.fire.intensity);
   for (let k = 0; k < gasSpots.length; k += 2) addSource(gasSpots[k] - cameraX, gasSpots[k + 1], lighting.gas.color, lighting.gas.intensity);
   for (const effect of game.effects) {
@@ -303,7 +307,7 @@ function drawGlow(ctx: CanvasRenderingContext2D, game: GameState, cameraX: numbe
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   const flicker = 1 + 0.04 * Math.sin(game.tick * 0.35);
-  const lanternR = 105 * flicker;
+  const lanternR = 105 * flicker * (1 + talentEffects.lanternLight * game.talents.lantern);
   ctx.globalAlpha = 0.65;
   ctx.drawImage(glowSprite, game.player.x - cameraX - lanternR, game.player.y - 12 - lanternR, lanternR * 2, lanternR * 2);
   for (const effect of game.effects) {
@@ -507,6 +511,76 @@ function drawEnemies(ctx: CanvasRenderingContext2D, game: GameState, cameraX: nu
   }
 }
 
+/** gold nuggets: bright unlit gold so they read in the dark, with a soft additive glow and sparkle */
+function drawNuggets(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
+  for (const nugget of game.nuggets) {
+    const x = Math.floor(nugget.x - cameraX);
+    const y = Math.floor(nugget.y);
+    const bob = Math.round(Math.sin((game.tick + nugget.age) * 0.15));
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.35 + 0.1 * Math.sin(game.tick * 0.2 + nugget.x);
+    ctx.drawImage(glowSprite, x - 14, y - 14 + bob, 28, 28);
+    ctx.restore();
+    ctx.fillStyle = '#8a5f14';
+    ctx.fillRect(x - 4, y - 2 + bob, 8, 5);
+    ctx.fillStyle = '#e8b93a';
+    ctx.fillRect(x - 4, y - 4 + bob, 8, 4);
+    ctx.fillStyle = '#ffd84a';
+    ctx.fillRect(x - 2, y - 5 + bob, 4, 2);
+    ctx.fillStyle = '#fff3c8';
+    ctx.fillRect(x - 3, y - 4 + bob, 2, 1);
+    if ((game.tick + Math.floor(nugget.x)) % 40 < 3) ctx.fillRect(x + 3, y - 8 + bob, 1, 3);
+  }
+}
+
+/** the merchant reuses the player sheet with a teal-and-gold tint, a label, and a trade prompt */
+let merchantSheet: HTMLCanvasElement | null = null;
+function tintedMerchantSheet(): HTMLCanvasElement | null {
+  if (merchantSheet) return merchantSheet;
+  if (!ready(sheets.player)) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = sheets.player.naturalWidth;
+  canvas.height = sheets.player.naturalHeight;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  g.drawImage(sheets.player, 0, 0);
+  g.globalCompositeOperation = 'source-atop';
+  g.fillStyle = 'rgba(38, 120, 110, 0.45)';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  merchantSheet = canvas;
+  return canvas;
+}
+
+function drawMerchant(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
+  const sheet = tintedMerchantSheet();
+  const x = Math.floor(game.merchant.x - cameraX);
+  const w = playerCell.w * characterScale;
+  const h = playerCell.h * characterScale;
+  const y = Math.floor(game.merchant.y) - playerCell.feet * characterScale;
+  if (sheet) {
+    ctx.save();
+    ctx.translate(x, 0);
+    if (game.merchant.facing < 0) ctx.scale(-1, 1);
+    ctx.drawImage(sheet, 0, 0, playerCell.w, playerCell.h, -w / 2, y, w, h);
+    ctx.restore();
+  }
+  // a little pile of gold at his feet and a name label, so he reads as a shop, not an enemy
+  ctx.fillStyle = '#e8b93a';
+  ctx.fillRect(x + 10, Math.floor(game.merchant.y) - 3, 7, 3);
+  ctx.fillStyle = '#ffd84a';
+  ctx.fillRect(x + 12, Math.floor(game.merchant.y) - 5, 4, 2);
+  ctx.font = 'bold 11px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(8, 9, 14, .75)';
+  const label = nearMerchant(game) && !game.shop.open ? '商人（E: 取引）' : '商人';
+  const labelWidth = ctx.measureText(label).width + 10;
+  ctx.fillRect(x - labelWidth / 2, y - 18, labelWidth, 15);
+  ctx.fillStyle = '#ffd84a';
+  ctx.fillText(label, x, y - 6);
+  ctx.textAlign = 'left';
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
   if (!ready(sheets.player)) return;
   const x = Math.floor(game.player.x - cameraX);
@@ -630,7 +704,7 @@ function drawWeaponIcon(ctx: CanvasRenderingContext2D, id: WeaponId, x: number, 
 function drawHealth(ctx: CanvasRenderingContext2D, game: GameState, x: number, y: number): void {
   const width = 200;
   const height = 10;
-  const share = game.player.health / maxHealth;
+  const share = game.player.health / game.player.maxHealth;
   ctx.fillStyle = '#2a1418';
   ctx.fillRect(x, y, width, height);
   ctx.fillStyle = game.player.hurtTicks > 6 ? '#ffffff' : share > 0.3 ? '#c8402e' : '#ff7a3a';
@@ -641,7 +715,7 @@ function drawHealth(ctx: CanvasRenderingContext2D, game: GameState, x: number, y
   ctx.strokeRect(x - 0.5, y - 0.5, width + 1, height + 1);
   ctx.fillStyle = '#f6dfb1';
   ctx.font = 'bold 11px monospace';
-  ctx.fillText(`HP ${Math.ceil(game.player.health)}/${maxHealth}`, x + width + 8, y + 9);
+  ctx.fillText(`HP ${Math.ceil(game.player.health)}/${game.player.maxHealth}`, x + width + 8, y + 9);
 }
 
 function drawSlots(ctx: CanvasRenderingContext2D, game: GameState): void {
@@ -679,6 +753,8 @@ export function render(ctx: CanvasRenderingContext2D, game: GameState, aim?: { x
   ctx.putImageData(image, 0, 0);
   ctx.imageSmoothingEnabled = false;
   drawGlow(ctx, game, cameraX);
+  drawNuggets(ctx, game, cameraX);
+  drawMerchant(ctx, game, cameraX);
   drawEnemies(ctx, game, cameraX);
   drawPlayer(ctx, game, cameraX);
   drawProjectiles(ctx, game.projectiles, cameraX);
@@ -694,6 +770,8 @@ export function render(ctx: CanvasRenderingContext2D, game: GameState, aim?: { x
   drawHealth(ctx, game, 16, 16);
   ctx.fillStyle = '#f6dfb1'; ctx.font = 'bold 13px monospace';
   ctx.fillText(`WOOD ${game.inventory.wood}  ORE ${game.inventory.ore}  ALE ${game.inventory.ale}`, 16, 50);
+  ctx.fillStyle = '#ffd84a';
+  ctx.fillText(`GOLD ${game.gold}`, 216, 50);
   ctx.fillStyle = '#d8ad61'; ctx.fillText(`武器 ${game.activeSlot + 1}: ${id ? weapons[id].name : '(空き)'}`, 16, 70);
   drawSlots(ctx, game);
   ctx.fillStyle = '#ffffff'; ctx.font = '12px monospace'; ctx.fillText(game.message, 12, height - 32);

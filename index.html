@@ -11,7 +11,27 @@
         <h1>Dwarf Delver Lab</h1>
         <p>地形と武器を試す実験室。</p>
       </header>
-      <canvas id="game" width="768" height="480" aria-label="実験室"></canvas>
+      <div class="stage">
+        <canvas id="game" width="768" height="480" aria-label="実験室"></canvas>
+        <div id="shop" class="shop" hidden>
+          <div class="shop-head">
+            <span>商人の店</span>
+            <span id="shop-gold"></span>
+            <button id="shop-close" type="button">閉じる（E）</button>
+          </div>
+          <div class="shop-cols">
+            <div>
+              <h2>ショットガンパーツ</h2>
+              <div id="shop-parts"></div>
+            </div>
+            <div>
+              <h2>タレント</h2>
+              <div id="shop-talents"></div>
+            </div>
+          </div>
+          <p id="shop-message"></p>
+        </div>
+      </div>
       <section class="lab" aria-label="実験室の設定">
         <fieldset>
           <legend>地形</legend>
@@ -55,6 +75,7 @@
       <section class="help" aria-label="操作説明">
         <b>移動</b> A/D・←/→　<b>ジャンプ</b> W・↑・Space　<b>武器を使う</b> 左クリック（押しっぱなしで連射）/ F　<b>武器切替</b> 1〜9・ホイール<br />
         <b>地形を描く</b> 右ドラッグ　<b>採取</b> E　<b>酒</b> R　<b>クラフト</b> Z: 武器　X: 爆弾　C: 酒<br />
+        ゴブリンを倒すと金塊が落ち、触れるとゴールドになる。開始地点の商人の近くで <b>E</b> を押すと、ゴールドでショットガンパーツとタレントを買える。<br />
         砂は崩れて積もり、水は流れて溜まる（水中は W で泳ぐ）。ガスは天井に溜まり、爆弾・銃・投石・火で引火する。火は水で消える。<br />
         スロット 5 のショットガンは散弾で、反動で押し戻される。パーツ（バレル・トリガー・グリップ）とエンチャント・モディファイアは上のパネルで付け替えられる。スロット 6〜9 の水・砂・ガス・火は左クリックで照準の位置に注ぐ。火・爆風・ガスの爆発で体力（HP 100）が減り、0 になると開始地点に戻る。
       </section>
