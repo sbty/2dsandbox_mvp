@@ -462,11 +462,11 @@ function drawTerrain(image: ImageData, game: GameState, cameraX: number): void {
   gasSpots = nextGas;
 }
 
-function playerFrame(motion: PlayerMotion, frame: number): number {
-  // player.png: 0 idle, 1-4 walk, 5 rising (legs tucked), 6 falling (legs down), 7 hurt
+export function playerFrame(motion: PlayerMotion, frame: number): number {
+  // player.png: 0 idle, 1-4 walk, 5 rising (legs tucked), 6 falling (legs down), 7 hurt, 8-11 attack
   if (motion === 'walk') return 1 + frame;
   if (motion === 'jump') return frame === 0 ? 5 : 6;
-  if (motion === 'attack') return frame === 0 ? 1 : 0;
+  if (motion === 'attack') return 8 + Math.max(0, Math.min(3, frame));
   if (motion === 'hurt') return 7;
   return 0;
 }
