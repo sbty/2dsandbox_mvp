@@ -1,7 +1,8 @@
-import { clearLab, craftRecipe, createGame, regenerate, updateGame } from './game';
+import { buyOffer, buyTalent, clearLab, craftRecipe, createGame, nearMerchant, offerEquipped, regenerate, toggleShop, updateGame } from './game';
 import { paint } from './lab';
 import { cameraOffset, cellSize, render } from './render';
-import type { BarrelId, Cell, EnchantmentId, GameInput, GripId, ModifierId, PartSlot, TriggerId, WeaponId } from './model';
+import type { BarrelId, Cell, EnchantmentId, GameInput, GripId, ModifierId, PartOffer, PartSlot, TriggerId, WeaponId } from './model';
+import { talentIds, talentPrice, talents } from './shop';
 import { barrels, enchantments, grips, modifiers, shotgunStats, triggers, type PartSpec } from './shotgun';
 import { maxSlots, weaponIds, weapons } from './weapons';
 import './style.css';
@@ -136,6 +137,72 @@ element<HTMLButtonElement>('#slot-remove').addEventListener('click', () => {
   if (game.slots.length > 1) { game.slots.pop(); game.activeSlot = Math.min(game.activeSlot, game.slots.length - 1); renderSlots(); }
 });
 
+// ---------------------------------------------------------------- merchant shop
+const shopEl = element<HTMLDivElement>('#shop');
+const shopGold = element<HTMLSpanElement>('#shop-gold');
+const shopParts = element<HTMLDivElement>('#shop-parts');
+const shopTalents = element<HTMLDivElement>('#shop-talents');
+const shopMessage = element<HTMLParagraphElement>('#shop-message');
+const slotLabels: Record<PartSlot, string> = { barrel: 'バレル', trigger: 'トリガー', grip: 'グリップ' };
+
+function offerText(offer: PartOffer): { name: string; note: string } {
+  const spec = offer.slot === 'barrel' ? barrels[offer.part as BarrelId]
+    : offer.slot === 'trigger' ? triggers[offer.part as TriggerId]
+    : grips[offer.part as GripId];
+  const extras = [
+    offer.enchantment ? `エンチャント: ${enchantments[offer.enchantment].name}` : '',
+    offer.modifier ? `モディファイア: ${modifiers[offer.modifier].name}` : '',
+  ].filter(Boolean).join(' / ');
+  return { name: `${slotLabels[offer.slot]}: ${spec.name}`, note: extras ? `${spec.note}（${extras}）` : spec.note };
+}
+
+function shopItem(name: string, note: string, buttonText: string, disabled: boolean, onBuy: () => void): HTMLDivElement {
+  const row = document.createElement('div');
+  row.className = 'shop-item';
+  const grow = document.createElement('span');
+  grow.className = 'grow';
+  const title = document.createElement('span');
+  title.className = 'name';
+  title.textContent = name;
+  const sub = document.createElement('span');
+  sub.className = 'note';
+  sub.textContent = note;
+  grow.append(title, sub);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.innerHTML = buttonText;
+  button.disabled = disabled;
+  button.addEventListener('click', () => { onBuy(); renderShop(); showShotgunStats(); });
+  row.append(grow, button);
+  return row;
+}
+
+function renderShop(): void {
+  shopGold.textContent = `所持ゴールド: ${game.gold}G`;
+  shopParts.replaceChildren(...game.shop.offers.map((offer, index) => {
+    const { name, note } = offerText(offer);
+    const equipped = offerEquipped(game, offer);
+    const afford = game.gold >= offer.price;
+    const label = equipped ? '装備中' : afford ? `<span class="price">${offer.price}G</span> で買う` : `<span class="price">${offer.price}G</span>（不足）`;
+    return shopItem(name, note, label, equipped || !afford, () => { buyOffer(game, index); });
+  }));
+  shopTalents.replaceChildren(...talentIds.map((id) => {
+    const spec = talents[id];
+    const level = game.talents[id];
+    const price = talentPrice(id, level);
+    const afford = price !== null && game.gold >= price;
+    const label = price === null ? '最大' : afford ? `<span class="price">${price}G</span> で買う` : `<span class="price">${price}G</span>（不足）`;
+    return shopItem(`${spec.name} Lv${level}/${spec.maxLevel}`, spec.note, label, price === null || !afford, () => { buyTalent(game, id); });
+  }));
+  shopMessage.textContent = game.message;
+}
+
+function syncShopUi(): void {
+  shopEl.hidden = !game.shop.open;
+  if (game.shop.open) renderShop();
+}
+element<HTMLButtonElement>('#shop-close').addEventListener('click', () => { toggleShop(game); syncShopUi(); });
+
 // ---------------------------------------------------------------- input
 const typing = (target: EventTarget | null): boolean => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
 
@@ -146,10 +213,18 @@ window.addEventListener('keydown', (event) => {
   if (controls.includes(key) || /^[1-9]$/.test(key)) event.preventDefault();
   held.add(key);
   if (/^[1-9]$/.test(key)) pending = { ...pending, selectSlot: Number(key) - 1 };
+  if (game.shop.open) {
+    if (key === 'e' || key === 'escape') { toggleShop(game); syncShopUi(); }
+    return;
+  }
   if (key === 'z') craftRecipe(game, 'weapon');
   if (key === 'x') craftRecipe(game, 'bomb');
   if (key === 'c') craftRecipe(game, 'ale');
-  if (key === 'e') pending = { ...pending, gather: true };
+  // E trades when the merchant is near, otherwise it gathers as before
+  if (key === 'e') {
+    if (nearMerchant(game)) { toggleShop(game); syncShopUi(); }
+    else pending = { ...pending, gather: true };
+  }
   if (key === 'f') pending = { ...pending, use: true };
   if (key === 'r') pending = { ...pending, drink: true };
 });
@@ -174,6 +249,16 @@ canvas.addEventListener('wheel', (event) => {
 }, { passive: false });
 
 function frame(): void {
+  if (game.shop.open) {
+    // trading pauses the simulation; keep the panel in sync with the game state
+    pending = {};
+    firing = false;
+    if (shopEl.hidden) syncShopUi();
+    render(context, game, pointer);
+    requestAnimationFrame(frame);
+    return;
+  }
+  if (!shopEl.hidden) shopEl.hidden = true;
   const moveX = (held.has('d') || held.has('arrowright') ? 1 : 0) - (held.has('a') || held.has('arrowleft') ? 1 : 0);
   const jump = held.has('w') || held.has('arrowup') || held.has(' ');
   if (painting) paint(game.world, pointer.x, pointer.y, Number(brushSize.value), brushCell.value as Cell);

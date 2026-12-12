@@ -25,6 +25,37 @@ export interface ShotgunBuild {
 
 export type Inventory = Record<Item, number>;
 
+/** passive upgrades bought from the merchant with gold (see shop.ts for the table) */
+export type TalentId = 'vitality' | 'swift' | 'jump' | 'lantern' | 'recoil' | 'digging';
+
+/** a gold nugget dropped by a dead enemy: falls, lands, and is picked up by touching it */
+export interface GoldNugget {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  /** gold gained on pickup */
+  value: number;
+  age: number;
+}
+
+/** the merchant NPC standing near the spawn point; invulnerable and never attacks */
+export interface Merchant {
+  x: number;
+  y: number;
+  velocityY: number;
+  facing: -1 | 1;
+}
+
+/** one shotgun part for sale: a base part for a slot, maybe with an enchantment and a modifier */
+export interface PartOffer {
+  slot: PartSlot;
+  part: BarrelId | TriggerId | GripId;
+  enchantment?: EnchantmentId;
+  modifier?: ModifierId;
+  price: number;
+}
+
 export interface Player {
   x: number;
   y: number;
@@ -39,6 +70,8 @@ export interface Player {
   aleTicks: number;
   weaponLevel: number;
   health: number;
+  /** raised by the vitality talent; health refills to this on respawn */
+  maxHealth: number;
   /** ticks left of the hurt pose after taking damage */
   hurtTicks: number;
   /** ticks left of the damage blink (visual only for now; a future invincibility window can key off this) */
@@ -124,6 +157,14 @@ export interface GameState {
   player: Player;
   enemies: Enemy[];
   nextEnemyId: number;
+  /** gold collected from nuggets, spent at the merchant */
+  gold: number;
+  nuggets: GoldNugget[];
+  merchant: Merchant;
+  /** owned talent levels (0 = not bought) */
+  talents: Record<TalentId, number>;
+  /** merchant shop: whether the panel is open, and the parts currently for sale */
+  shop: { open: boolean; offers: PartOffer[] };
   inventory: Inventory;
   particles: Particle[];
   effects: Effect[];
