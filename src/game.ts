@@ -28,6 +28,9 @@ const emberSpawnChance = 0.2;
 const maxParticles = 500;
 /** ale: ticks the speed boost lasts (60 ticks = 1 second) */
 export const aleTicks = 600;
+/** melee swing animation: total duration in ticks and number of sprite frames (8..11 in player.png) */
+export const attackAnimTicks = 8;
+export const attackAnimFrames = 4;
 /** ticks each effect stays on screen */
 export const effectTicks: Record<EffectKind, number> = { explode: 20, hit: 6, dig: 10, pickup: 16, flash: 4 };
 
@@ -337,7 +340,7 @@ function useWeapon(game: GameState, aim: { x: number; y: number }, random: () =>
       }
     }
     addEffect(game, broken === 'empty' || hitEnemy ? 'hit' : 'dig', aim.x, aim.y, broken);
-    game.player.attackTicks = 8;
+    game.player.attackTicks = attackAnimTicks;
   } else if (id === 'shotgun') {
     if (game.burst) return;
     const stats = fireShotgun(game, aim, random);
@@ -384,7 +387,6 @@ function fireShotgun(game: GameState, aim: { x: number; y: number }, random: () 
   game.player.velocityY -= Math.sin(angle) * kick * 0.8;
   game.player.slowTicks = Math.max(game.player.slowTicks, stats.handling);
   game.player.slowFactor = stats.moveWhileFiring;
-  game.player.attackTicks = 8;
   const muzzleX = ox + Math.cos(angle) * 10;
   const muzzleY = oy + Math.sin(angle) * 10;
   addEffect(game, 'flash', muzzleX, muzzleY);
@@ -554,7 +556,6 @@ function movePlayer(game: GameState, input: GameInput): void {
     game.player.y += dy;
   }
 
-  game.player.attackTicks = Math.max(0, game.player.attackTicks - 1);
   game.player.hurtTicks = Math.max(0, game.player.hurtTicks - 1);
   game.player.blinkTicks = Math.max(0, game.player.blinkTicks - 1);
   if (game.player.hurtTicks > 0) {
@@ -562,7 +563,10 @@ function movePlayer(game: GameState, input: GameInput): void {
     game.player.motionFrame = 0;
   } else if (game.player.attackTicks > 0) {
     game.player.motion = 'attack';
-    game.player.motionFrame = game.player.attackTicks > 4 ? 0 : 1;
+    game.player.motionFrame = Math.min(
+      attackAnimFrames - 1,
+      Math.floor(((attackAnimTicks - game.player.attackTicks) * attackAnimFrames) / attackAnimTicks),
+    );
   } else if (game.player.velocityY !== 0) {
     game.player.motion = 'jump';
     game.player.motionFrame = game.player.velocityY < 0 ? 0 : 1;
@@ -738,6 +742,7 @@ export function updateGame(game: GameState, input: GameInput, random: () => numb
     game.message = `${tile === 'ore' ? '鉱石' : '木'}を採取しました。`;
   }
   game.cooldown = Math.max(0, game.cooldown - 1);
+  game.player.attackTicks = Math.max(0, game.player.attackTicks - 1);
   if (input.use) useWeapon(game, aim, random);
   if (game.burst) {
     game.burst.timer -= 1;

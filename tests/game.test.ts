@@ -1,7 +1,7 @@
-import { aleTicks, clearLab, createGame, damageBlink, regenerate, updateGame } from '../src/game';
+import { aleTicks, attackAnimFrames, attackAnimTicks, clearLab, createGame, damageBlink, regenerate, updateGame } from '../src/game';
 import { clearTerrain, generateTerrain, paint, spawnPoint } from '../src/lab';
 import type { Cell, GameState } from '../src/model';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 /** an empty lab (border only) with the player standing on a cell of dirt at (x, y) */
 function emptyLab(width: number, height: number, x: number, y: number): GameState {
@@ -247,6 +247,40 @@ describe('weapon slots', () => {
     expect(game.world[18][22]).toBe('empty');
     expect(game.world[20][25]).toBe('stone');
     expect(game.player.motion).toBe('attack');
+  });
+
+  it('steps through all four melee attack frames in order and maps them to sprite frames 8..11', async () => {
+    for (const weapon of ['pickaxe', 'hammer'] as const) {
+      const game = emptyLab(100, 120, 30, 60);
+      game.world[61][27] = 'stone';
+      game.slots[0] = weapon;
+      const frames: number[] = [];
+      updateGame(game, { use: true, aim: { x: 34, y: 60 } });
+      expect(game.player.motion).toBe('attack');
+      frames.push(game.player.motionFrame);
+      for (let tick = 1; tick < attackAnimTicks; tick++) {
+        updateGame(game, {});
+        expect(game.player.motion).toBe('attack');
+        frames.push(game.player.motionFrame);
+      }
+      expect(frames).toEqual([0, 0, 1, 1, 2, 2, 3, 3]);
+      expect(new Set(frames).size).toBe(attackAnimFrames);
+      updateGame(game, {});
+      expect(game.player.motion).toBe('idle');
+    }
+
+    vi.stubGlobal('Image', class { src = ''; complete = false; naturalWidth = 0; onload: (() => void) | null = null; });
+    vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => null }) });
+    try {
+      const { playerFrame } = await import('../src/render');
+      expect(playerFrame('idle', 0)).toBe(0);
+      expect([0, 1, 2, 3].map((f) => playerFrame('walk', f))).toEqual([1, 2, 3, 4]);
+      expect([playerFrame('jump', 0), playerFrame('jump', 1)]).toEqual([5, 6]);
+      expect(playerFrame('hurt', 0)).toBe(7);
+      expect([0, 1, 2, 3].map((f) => playerFrame('attack', f))).toEqual([8, 9, 10, 11]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('does nothing when the melee target is out of reach', () => {
