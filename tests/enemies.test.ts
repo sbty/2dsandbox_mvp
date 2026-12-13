@@ -1,4 +1,4 @@
-import { clearLab, createGame, goblinSpec, maxHealth, regenerate, spawnGoblin, updateGame } from '../src/game';
+import { clearLab, createGame, goblinRespawn, goblinSpec, maxHealth, regenerate, spawnGoblin, updateGame } from '../src/game';
 import { isTerrain } from '../src/fluids';
 import { paint, spawnPoint } from '../src/lab';
 import type { GameState } from '../src/model';
@@ -16,6 +16,56 @@ function arena(width: number, height: number, playerX: number, floorY: number): 
 }
 
 describe('goblin spawning and lifecycle', () => {
+  it('respawns one hidden goblin after the interval and respects the cap', () => {
+    const game = arena(400, 80, 30, 60);
+    for (let y = 1; y < 60; y++) game.world[y][160] = 'stone';
+    game.merchant.x = 40;
+    game.merchant.y = 59;
+    game.goblinRespawnTicks = goblinRespawn.intervalTicks - 2;
+    updateGame(game, {}, () => 0.75);
+    expect(game.enemies).toHaveLength(0);
+    updateGame(game, {}, () => 0.75);
+    expect(game.enemies).toHaveLength(1);
+    const enemy = game.enemies[0];
+    expect(Math.hypot(enemy.x - game.player.x, enemy.y - game.player.y)).toBeGreaterThanOrEqual(goblinSpec.minSpawnDistance);
+    expect(Math.hypot(enemy.x - game.merchant.x, enemy.y - game.merchant.y)).toBeGreaterThanOrEqual(goblinRespawn.minMerchantDistance);
+    spawnGoblin(game, 220, 59);
+    spawnGoblin(game, 250, 59);
+    game.goblinRespawnTicks = goblinRespawn.intervalTicks - 1;
+    updateGame(game, {}, () => 0.75);
+    expect(game.enemies).toHaveLength(goblinSpec.count);
+  });
+
+  it('rejects visible, nearby, and merchant-adjacent spawn locations', () => {
+    const visible = arena(400, 80, 30, 60);
+    visible.goblinRespawnTicks = goblinRespawn.intervalTicks - 1;
+    updateGame(visible, {}, () => 0.75);
+    expect(visible.enemies).toHaveLength(0);
+
+    const nearby = arena(400, 80, 220, 60);
+    for (let y = 1; y < 60; y++) nearby.world[y][245] = 'stone';
+    nearby.goblinRespawnTicks = goblinRespawn.intervalTicks - 1;
+    updateGame(nearby, {}, () => 0.75);
+    expect(nearby.enemies).toHaveLength(0);
+
+    const merchant = arena(400, 80, 30, 60);
+    for (let y = 1; y < 60; y++) merchant.world[y][160] = 'stone';
+    merchant.merchant.x = 295;
+    merchant.merchant.y = 59;
+    merchant.goblinRespawnTicks = goblinRespawn.intervalTicks - 1;
+    updateGame(merchant, {}, () => 0.75);
+    expect(merchant.enemies).toHaveLength(0);
+  });
+
+  it('resets the respawn timer on clearing and regenerating terrain', () => {
+    const game = arena(400, 80, 30, 60);
+    game.goblinRespawnTicks = goblinRespawn.intervalTicks - 1;
+    clearLab(game, false);
+    expect(game.goblinRespawnTicks).toBe(0);
+    game.goblinRespawnTicks = goblinRespawn.intervalTicks - 1;
+    regenerate(game, game.lab);
+    expect(game.goblinRespawnTicks).toBe(0);
+  });
   it('spawns goblins on solid ground away from the player without burying them, and clears or regenerates cleanly', () => {
     const game = createGame();
     const spawn = spawnPoint(game.world);

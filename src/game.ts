@@ -58,6 +58,9 @@ export const goblinSpec = {
   minEnemyGap: 48,
 } as const;
 
+/** 25 seconds at 60 ticks/s; one enemy per attempt, capped by goblinSpec.count. */
+export const goblinRespawn = { intervalTicks: 1500, minMerchantDistance: 64, columnAttempts: 24 } as const;
+
 function scaleOf(game: GameState): number {
   return Math.max(1, Math.floor(game.world.length / 60));
 }
@@ -70,7 +73,7 @@ export function createGame(width = 768, height = 480, settings: LabSettings = de
   const game: GameState = {
     world,
     player: { x: spawn.x, y: spawn.y, velocityX: 0, velocityY: 0, facing: 1, motion: 'idle', motionFrame: 0, animationTick: 0, attackTicks: 0, speed: 1, aleTicks: 0, weaponLevel: 0, health: maxHealth, maxHealth, hurtTicks: 0, blinkTicks: 0, slowTicks: 0, slowFactor: 1 },
-    enemies: [], nextEnemyId: 1,
+    enemies: [], nextEnemyId: 1, goblinRespawnTicks: 0,
     gold: 0, nuggets: [],
     merchant: { x: spawn.x, y: spawn.y, velocityY: 0, facing: -1 },
     talents: Object.fromEntries(talentIds.map((id) => [id, 0])) as Record<TalentId, number>,
@@ -141,6 +144,7 @@ export function regenerate(game: GameState, settings: LabSettings): void {
 export function clearLab(game: GameState, keepFloor: boolean): void {
   clearTerrain(game.world, keepFloor);
   game.enemies = [];
+  game.goblinRespawnTicks = 0;
   game.nuggets = [];
   game.shop.open = false;
   if (keepFloor) respawn(game);
@@ -215,9 +219,17 @@ function enemyTouchingFire(game: GameState, x: number, y: number): boolean {
   return false;
 }
 
+function goblinCanStand(game: GameState, x: number, y: number, minGap: number): boolean {
+  return isSolid(game, x, y + 1) &&
+    !rectBlocked(game, x, y, goblinSpec.halfWidth, goblinSpec.height) &&
+    !enemyTouchingFire(game, x, y) &&
+    game.enemies.every((other) => Math.hypot(other.x - x, other.y - y) >= minGap);
+}
+
 /** spawn a small group of goblins on open cave floors away from the player's spawn point */
 function spawnEnemies(game: GameState): void {
   game.enemies = [];
+  game.goblinRespawnTicks = 0;
   const height = game.world.length;
   const width = game.world[0].length;
   if (height < goblinSpec.height + 6 || width < 60) return;
@@ -232,10 +244,7 @@ function spawnEnemies(game: GameState): void {
 
   const canStand = (x: number, y: number): boolean =>
     Math.hypot(x - spawn.x, y - spawn.y) >= minDist &&
-    isSolid(game, x, y + 1) &&
-    !rectBlocked(game, x, y, goblinSpec.halfWidth, goblinSpec.height) &&
-    !enemyTouchingFire(game, x, y) &&
-    game.enemies.every((other) => Math.hypot(other.x - x, other.y - y) >= minGap);
+    goblinCanStand(game, x, y, minGap);
 
   const tryColumn = (x: number, startY: number): boolean => {
     const minY = goblinSpec.height + 1;
@@ -265,6 +274,31 @@ function spawnEnemies(game: GameState): void {
   }
   for (let x = maxX; game.enemies.length < targetCount && x >= minX; x -= 4) {
     tryColumn(x, Math.floor(random() * height));
+  }
+}
+
+/** Attempt a bounded number of columns only once per interval. */
+function tryRespawnGoblin(game: GameState, random: () => number): void {
+  const width = game.world[0].length;
+  const height = game.world.length;
+  const minX = goblinSpec.halfWidth + 2;
+  const maxX = width - goblinSpec.halfWidth - 3;
+  const minY = goblinSpec.height + 1;
+  const spanY = height - 2 - minY;
+  if (maxX <= minX || spanY <= 0) return;
+  const minGap = Math.min(goblinSpec.minEnemyGap, Math.max(16, Math.floor(width * 0.12)));
+  for (let attempt = 0; attempt < goblinRespawn.columnAttempts; attempt++) {
+    const x = minX + Math.floor(random() * (maxX - minX + 1));
+    const startY = Math.floor(random() * spanY);
+    for (let dy = 0; dy < spanY; dy++) {
+      const y = minY + (startY + dy) % spanY;
+      if (Math.hypot(x - game.player.x, y - game.player.y) < goblinSpec.minSpawnDistance ||
+          Math.hypot(x - game.merchant.x, y - game.merchant.y) < goblinRespawn.minMerchantDistance ||
+          !goblinCanStand(game, x, y, minGap) ||
+          hasLineOfSight(game, game.player.x, game.player.y - chestHeight, x, y - goblinSpec.chestHeight)) continue;
+      spawnGoblin(game, x, y, random() < 0.5 ? -1 : 1);
+      return;
+    }
   }
 }
 
@@ -970,6 +1004,11 @@ export function updateGame(game: GameState, input: GameInput, random: () => numb
   }
   if (touchingFire(game)) hurt(game, damage.fire);
   game.enemies = game.enemies.filter((enemy) => enemy.health > 0);
+  game.goblinRespawnTicks += 1;
+  if (game.goblinRespawnTicks >= goblinRespawn.intervalTicks) {
+    game.goblinRespawnTicks = 0;
+    if (game.enemies.length < goblinSpec.count) tryRespawnGoblin(game, random);
+  }
   game.effects = game.effects.filter((effect) => ++effect.age < effectTicks[effect.kind]);
   game.particles = game.particles.filter((particle: Particle) => {
     particle.x += particle.vx;
