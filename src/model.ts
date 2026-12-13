@@ -157,6 +157,8 @@ export interface GameState {
   player: Player;
   enemies: Enemy[];
   nextEnemyId: number;
+  /** simulation ticks since the last goblin respawn attempt or terrain reset */
+  goblinRespawnTicks: number;
   /** gold collected from nuggets, spent at the merchant */
   gold: number;
   nuggets: GoldNugget[];
