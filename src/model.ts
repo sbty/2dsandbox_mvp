@@ -81,7 +81,16 @@ export interface Player {
   slowFactor: number;
 }
 
+export interface EnemyStone {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+}
+
 export interface Enemy {
+  kind: 'melee' | 'slinger';
   id: number;
   x: number;
   y: number;
@@ -171,6 +180,7 @@ export interface GameState {
   particles: Particle[];
   effects: Effect[];
   projectiles: Projectile[];
+  enemyStones: EnemyStone[];
   /** weapon in each slot (null = empty slot) */
   slots: Array<WeaponId | null>;
   activeSlot: number;

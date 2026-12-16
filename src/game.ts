@@ -58,6 +58,13 @@ export const goblinSpec = {
   minEnemyGap: 48,
 } as const;
 
+export const slingerSpec = {
+  count: 1, respawnChance: 0.4, maxHealth: 30,
+  minRange: 70, maxRange: 110, attackCooldown: 150,
+  speed: 2, gravity: 0.06, damage: 8, lifetime: 120,
+  radius: 2, power: 1,
+} as const;
+
 /** 25 seconds at 60 ticks/s; one enemy per attempt, capped by goblinSpec.count. */
 export const goblinRespawn = { intervalTicks: 1500, minMerchantDistance: 64, columnAttempts: 24 } as const;
 
@@ -78,7 +85,7 @@ export function createGame(width = 768, height = 480, settings: LabSettings = de
     merchant: { x: spawn.x, y: spawn.y, velocityY: 0, facing: -1 },
     talents: Object.fromEntries(talentIds.map((id) => [id, 0])) as Record<TalentId, number>,
     shop: { open: false, offers: rollOffers(mulberry32(settings.seed * 104729 + 7)) },
-    inventory: initialInventory(), particles: [], effects: [], projectiles: [],
+    inventory: initialInventory(), particles: [], effects: [], projectiles: [], enemyStones: [],
     slots: [...defaultSlots], activeSlot: 0, cooldown: 0, shotgun: defaultShotgunBuild(), burst: null, lab: { ...settings }, tick: 0,
     message: '実験室: 右ドラッグで地形を描く。数字キー / ホイールで武器を切り替え。',
   };
@@ -125,6 +132,7 @@ function respawn(game: GameState): void {
   game.player.velocityY = 0;
   game.player.blinkTicks = 0;
   game.projectiles = [];
+  game.enemyStones = [];
   game.burst = null;
   for (const enemy of game.enemies) enemy.attackCooldown = Math.max(enemy.attackCooldown, 30);
 }
@@ -143,6 +151,7 @@ export function regenerate(game: GameState, settings: LabSettings): void {
 
 export function clearLab(game: GameState, keepFloor: boolean): void {
   clearTerrain(game.world, keepFloor);
+  game.enemyStones = [];
   game.enemies = [];
   game.goblinRespawnTicks = 0;
   game.nuggets = [];
@@ -184,15 +193,17 @@ function hasLineOfSight(game: GameState, x0: number, y0: number, x1: number, y1:
 }
 
 /** place one goblin at foot (x, y) and add it to the lab */
-export function spawnGoblin(game: GameState, x: number, y: number, facing: -1 | 1 = -1): Enemy {
+export function spawnGoblin(game: GameState, x: number, y: number, facing: -1 | 1 = -1, kind: Enemy['kind'] = 'melee'): Enemy {
+  const maxHealth = kind === 'slinger' ? slingerSpec.maxHealth : goblinSpec.maxHealth;
   const enemy: Enemy = {
     id: game.nextEnemyId++,
     x,
     y,
     velocityY: 0,
     facing,
-    health: goblinSpec.maxHealth,
-    maxHealth: goblinSpec.maxHealth,
+    kind,
+    health: maxHealth,
+    maxHealth,
     state: 'wander',
     wanderMove: facing,
     wanderTicks: goblinSpec.wanderMinTicks,
@@ -253,7 +264,8 @@ function spawnEnemies(game: GameState): void {
     for (let dy = 0; dy < spanY; dy++) {
       const y = minY + ((startY + dy) % spanY);
       if (canStand(x, y)) {
-        const g = spawnGoblin(game, x, y, random() < 0.5 ? -1 : 1);
+        const kind = game.enemies.length < slingerSpec.count ? 'slinger' : 'melee';
+        const g = spawnGoblin(game, x, y, random() < 0.5 ? -1 : 1, kind);
         g.wanderTicks = goblinSpec.wanderMinTicks + Math.floor(random() * (goblinSpec.wanderMaxTicks - goblinSpec.wanderMinTicks + 1));
         return true;
       }
@@ -296,7 +308,9 @@ function tryRespawnGoblin(game: GameState, random: () => number): void {
           Math.hypot(x - game.merchant.x, y - game.merchant.y) < goblinRespawn.minMerchantDistance ||
           !goblinCanStand(game, x, y, minGap) ||
           hasLineOfSight(game, game.player.x, game.player.y - chestHeight, x, y - goblinSpec.chestHeight)) continue;
-      spawnGoblin(game, x, y, random() < 0.5 ? -1 : 1);
+      const available = game.enemies.filter(e => e.kind === 'slinger').length < slingerSpec.count;
+      const kind = available && random() < slingerSpec.respawnChance ? 'slinger' : 'melee';
+      spawnGoblin(game, x, y, random() < 0.5 ? -1 : 1, kind);
       return;
     }
   }
@@ -494,7 +508,7 @@ function clearTile(game: GameState, x: number, y: number): void {
 
 /** break every cell within radius that is no harder than power; ore and wood go to the inventory.
  * Returns the material broken most (or 'empty'). */
-function breakCircle(game: GameState, cx: number, cy: number, radius: number, power: number): Cell {
+function breakCircle(game: GameState, cx: number, cy: number, radius: number, power: number, collect = true): Cell {
   const counts = new Map<Cell, number>();
   for (let y = Math.floor(cy - radius); y <= Math.ceil(cy + radius); y++) {
     for (let x = Math.floor(cx - radius); x <= Math.ceil(cx + radius); x++) {
@@ -503,7 +517,7 @@ function breakCircle(game: GameState, cx: number, cy: number, radius: number, po
       if (!isTerrain(cell) || hardness[cell] > power) continue;
       game.world[y][x] = 'empty';
       counts.set(cell, (counts.get(cell) ?? 0) + 1);
-      if (cell === 'ore' || cell === 'wood') game.inventory[cell] += 1;
+      if (collect && (cell === 'ore' || cell === 'wood')) game.inventory[cell] += 1;
     }
   }
   let main: Cell = 'empty';
@@ -844,6 +858,44 @@ function ledgeAhead(game: GameState, enemy: Enemy, dir: -1 | 1): boolean {
   return false;
 }
 
+function throwStone(game: GameState, enemy: Enemy, dx: number, dy: number): void {
+  const ticks = Math.ceil(Math.hypot(dx, dy) / slingerSpec.speed);
+  // Gravity is applied before each step. Aim at the current chest position without tracking.
+  game.enemyStones.push({
+    x: enemy.x, y: enemy.y - goblinSpec.chestHeight, age: 0,
+    vx: dx / ticks, vy: dy / ticks - slingerSpec.gravity * (ticks + 1) / 2,
+  });
+  enemy.attackCooldown = slingerSpec.attackCooldown;
+  enemy.attackTicks = goblinSpec.attackAnimTicks;
+}
+
+function moveEnemyStones(game: GameState): void {
+  const player = game.player;
+  for (const stone of game.enemyStones) {
+    stone.vy += slingerSpec.gravity;
+    const steps = Math.ceil(Math.hypot(stone.vx, stone.vy));
+    for (let i = 0; i < steps; i++) {
+      stone.x += stone.vx / steps;
+      stone.y += stone.vy / steps;
+      const x = Math.floor(stone.x);
+      const y = Math.floor(stone.y);
+      if (inBounds(game, x, y) && isTerrain(game.world[y][x])) {
+        breakCircle(game, x, y, slingerSpec.radius, slingerSpec.power, false);
+      } else if (Math.abs(stone.x - player.x) <= playerBody.halfWidth &&
+                 stone.y >= player.y - playerBody.height && stone.y <= player.y) {
+        hurt(game, slingerSpec.damage);
+        if (!game.enemyStones.length) return; // respawn cleared all stones
+      } else if (inBounds(game, x, y)) {
+        continue;
+      }
+      stone.age = slingerSpec.lifetime;
+      break;
+    }
+    stone.age++;
+  }
+  game.enemyStones = game.enemyStones.filter(stone => stone.age < slingerSpec.lifetime);
+}
+
 function stepEnemies(game: GameState, random: () => number): void {
   const scale = scaleOf(game);
   for (const enemy of game.enemies) {
@@ -863,7 +915,20 @@ function stepEnemies(game: GameState, random: () => number): void {
 
     const onGround = rectBlocked(game, enemy.x, enemy.y + 0.1, goblinSpec.halfWidth, goblinSpec.height);
     let moveDir: -1 | 0 | 1 = 0;
-    if (dist <= goblinSpec.attackRange && canSee) {
+    const alerted = canSee || (enemy.alertTicks > 0 && dist <= goblinSpec.senseRange * 1.25);
+    if (enemy.kind === 'slinger' && alerted) {
+      const toward = dx < 0 ? -1 : 1;
+      enemy.state = 'chase';
+      if (dist < slingerSpec.minRange) {
+        moveDir = toward === 1 ? -1 : 1;
+      } else if (dist > slingerSpec.maxRange || !canSee) {
+        moveDir = Math.abs(dx) > 2 ? toward : 0;
+      } else {
+        enemy.state = 'attack';
+        enemy.facing = toward;
+        if (!enemy.attackCooldown) throwStone(game, enemy, dx, dy);
+      }
+    } else if (dist <= goblinSpec.attackRange && canSee) {
       enemy.state = 'attack';
       if (dx !== 0) enemy.facing = dx < 0 ? -1 : 1;
       if (enemy.attackCooldown <= 0) {
@@ -872,7 +937,7 @@ function stepEnemies(game: GameState, random: () => number): void {
         enemy.attackCooldown = goblinSpec.attackCooldown;
         enemy.attackTicks = goblinSpec.attackAnimTicks;
       }
-    } else if (canSee || (enemy.alertTicks > 0 && dist <= goblinSpec.senseRange * 1.25)) {
+    } else if (alerted) {
       enemy.state = 'chase';
       moveDir = Math.abs(dx) > 2 ? (dx < 0 ? -1 : 1) : 0;
     } else {
@@ -982,6 +1047,7 @@ export function updateGame(game: GameState, input: GameInput, random: () => numb
   if (input.drink && game.inventory.ale > 0) { game.inventory.ale -= 1; game.player.aleTicks = aleTicks; game.player.speed = 1.6; game.message = '酒で足が速くなった。'; }
   movePlayer(game, input);
   moveProjectiles(game, random);
+  if (game.enemyStones.length) moveEnemyStones(game);
   stepEnemies(game, random);
   stepMerchant(game);
   stepNuggets(game);
