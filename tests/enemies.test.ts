@@ -1,4 +1,4 @@
-import { clearLab, createGame, goblinRespawn, goblinSpec, maxHealth, regenerate, spawnGoblin, updateGame } from '../src/game';
+import { clearLab, createGame, goblinRespawn, goblinSpec, maxHealth, regenerate, slingerSpec, spawnGoblin, updateGame } from '../src/game';
 import { isTerrain } from '../src/fluids';
 import { paint, spawnPoint } from '../src/lab';
 import type { GameState } from '../src/model';
@@ -231,5 +231,108 @@ describe('damaging and defeating goblins', () => {
 
     updateGame(game, { use: true, aim: { x: 32, y: 44 } }, () => 0.5);
     expect(goblin.health).toBeLessThan(goblinSpec.maxHealth);
+  });
+});
+
+describe('slinger goblin', () => {
+  const tick = (game: GameState) => updateGame(game, {}, () => 0.5);
+
+  it('keeps one seeded slinger and never respawns a second one', () => {
+    const initial = createGame();
+    const positions = initial.enemies.map(({ kind, x, y }) => ({ kind, x, y }));
+    expect(positions.filter(e => e.kind === 'slinger')).toHaveLength(1);
+    regenerate(initial, initial.lab);
+    expect(initial.enemies.map(({ kind, x, y }) => ({ kind, x, y }))).toEqual(positions);
+
+    const game = arena(500, 80, 30, 60);
+    for (let y = 1; y < 60; y++) game.world[y][160] = 'stone';
+    for (const column of [0.6, 0.85]) {
+      game.goblinRespawnTicks = goblinRespawn.intervalTicks - 1;
+      const rolls = [column, 0, 0];
+      updateGame(game, {}, () => rolls.shift() ?? 0);
+    }
+    expect(game.enemies.map(e => e.kind)).toEqual(['slinger', 'melee']);
+  });
+
+  it('approaches, retreats without striking, and stops throwing behind cover even when alerted', () => {
+    const game = arena(240, 80, 30, 60);
+    const enemy = spawnGoblin(game, 160, 59, -1, 'slinger');
+    tick(game);
+    expect(enemy.x).toBeLessThan(160);
+    game.player.x = 150;
+    const before = enemy.x;
+    tick(game);
+    expect(enemy.x).toBeGreaterThan(before);
+    expect(game.player.health).toBe(maxHealth);
+    game.player.x = 70;
+    for (let y = 1; y < 60; y++) game.world[y][100] = 'stone';
+    tick(game);
+    expect(game.enemyStones).toHaveLength(0);
+    game.world.forEach(row => { row[100] = 'empty'; });
+    tick(game);
+    expect(game.enemyStones).toHaveLength(1);
+    expect(enemy.attackTicks).toBeGreaterThan(0);
+    expect(enemy.attackCooldown).toBe(slingerSpec.attackCooldown);
+  });
+
+  it('arcs up then down and triggers damage and blinking on contact', () => {
+    const game = arena(240, 80, 30, 60);
+    spawnGoblin(game, 120, 59, -1, 'slinger');
+    tick(game);
+    const stone = game.enemyStones[0];
+    const start = stone.y;
+    for (let i = 0; i < 22; i++) tick(game);
+    expect(stone.y).toBeLessThan(start);
+    for (let i = 0; i < 30 && game.enemyStones.length; i++) tick(game);
+    expect(stone.vy).toBeGreaterThan(0);
+    expect(game.enemyStones).toHaveLength(0);
+    expect(game.player.health).toBe(maxHealth - slingerSpec.damage);
+    expect(game.player.blinkTicks).toBeGreaterThan(0);
+  });
+
+  it('hits a single-cell wall, respects hardness and does not collect wood', () => {
+    const game = arena(240, 80, 30, 60);
+    const wood = game.inventory.wood;
+    game.world[40][90] = 'wood';
+    game.world[41][90] = 'stone';
+    game.world[39][90] = 'dirt';
+    game.enemyStones.push({ x: 92, y: 40, vx: -4, vy: 0, age: 0 });
+    tick(game);
+    expect(game.enemyStones).toHaveLength(0);
+    expect(game.world[40][90]).toBe('empty');
+    expect(game.world[39][90]).toBe('empty');
+    expect(game.world[41][90]).toBe('stone');
+    expect(game.inventory.wood).toBe(wood);
+  });
+
+  it('ignores allies and the merchant and misses a moving player', () => {
+    const game = arena(240, 80, 30, 60);
+    spawnGoblin(game, 120, 59, -1, 'slinger');
+    tick(game);
+    const ally = spawnGoblin(game, 110, 59);
+    game.merchant.x = 110;
+    game.merchant.y = 59;
+    game.player.x = 180;
+    for (let i = 0; i < 10; i++) tick(game);
+    expect(game.enemyStones[0].x).toBeLessThan(105);
+    expect(ally.health).toBe(goblinSpec.maxHealth);
+    for (let i = 0; i < 60; i++) tick(game);
+    expect(game.enemyStones).toHaveLength(0);
+    expect(game.player.health).toBe(maxHealth);
+  });
+
+  it('drops the same gold as a melee goblin', () => {
+    function drops(kind: 'melee' | 'slinger') {
+      const game = arena(240, 60, 30, 45);
+      game.activeSlot = game.slots.indexOf('shotgun');
+      spawnGoblin(game, 65, 44, -1, kind);
+      updateGame(game, { use: true, aim: { x: 65, y: 35 } }, () => 0.5);
+      for (let i = 0; i < 15 && game.enemies.length; i++) tick(game);
+      expect(game.enemies).toHaveLength(0);
+      return game.nuggets.map(n => n.value);
+    }
+    const gold = drops('slinger');
+    expect(gold.length).toBeGreaterThan(0);
+    expect(gold).toEqual(drops('melee'));
   });
 });
