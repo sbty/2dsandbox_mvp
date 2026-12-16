@@ -2,7 +2,22 @@ import type { Cell, LabSettings } from './model';
 import { playerBody } from './model';
 
 /** how hard a material is to break; weapons break cells up to their power */
-export const hardness: Record<Cell, number> = { empty: 0, dirt: 1, sand: 1, wood: 1, ore: 2, stone: 3, moss: 3, water: 0, gas: 0, fire: 0 };
+export const hardness: Record<Cell, number> = { empty: 0, dirt: 1, sand: 1, wood: 1, ore: 2, stone: 3, moss: 3, water: 0, gas: 0, fire: 0, smoke: 0 };
+
+/** provisional tuning for natural deep-cave gas pockets placed during terrain generation */
+export const gasPocketSpec = {
+  count: 4, // target number of gas pockets per generated cave
+  attempts: 160, // candidate deep-cave probes
+  climbSteps: 24, // ceiling-follow steps so pockets settle at local dome apexes
+  rxMin: 8,
+  rxMax: 13,
+  ryMin: 5,
+  ryMax: 8,
+  minCells: 18, // minimum connected empty cells required to form a pocket
+  minDepth: 0.52, // minimum y / height ratio (strictly lower half of the lab)
+  minSpawnDistance: 170, // keep clear of spawn pocket and nearby merchant
+  minGap: 90, // minimum distance between pocket centres
+} as const;
 
 export const defaultLab: LabSettings = { seed: 1, density: 0.5 };
 
@@ -88,6 +103,59 @@ export function generateTerrain(world: Cell[][], settings: LabSettings): void {
     for (let k = 0; k < 6 && y + k < height - 1 && world[y + k][x] === 'dirt'; k++) world[y + k][x] = 'wood';
   }
   carveSpawn(world);
+  placeGasPockets(world, random);
+}
+
+/** place small pockets of flammable gas under deep cave ceilings, well away from spawn and the merchant */
+function placeGasPockets(world: Cell[][], random: () => number): void {
+  const height = world.length;
+  const width = world[0].length;
+  if (width < 120 || height < 80) return;
+  const spawn = spawnPoint(world);
+  const minY = Math.max(2, Math.floor(height * gasPocketSpec.minDepth));
+  const minSpawnDist = Math.min(gasPocketSpec.minSpawnDistance, Math.floor(Math.hypot(width, height) * 0.25));
+  const minGap = Math.min(gasPocketSpec.minGap, Math.floor(width * 0.12));
+  const centres: Array<{ x: number; y: number }> = [];
+
+  for (let attempt = 0; attempt < gasPocketSpec.attempts && centres.length < gasPocketSpec.count; attempt++) {
+    let x = 2 + Math.floor(random() * (width - 4));
+    let y = minY + Math.floor(random() * (height - 2 - minY));
+    if (world[y][x] !== 'empty') continue;
+    while (y > 1 && world[y - 1][x] === 'empty') y--;
+    for (let step = 0; step < gasPocketSpec.climbSteps; step++) {
+      const leftUp = x > 2 && world[y - 1][x - 1] === 'empty';
+      const rightUp = x < width - 3 && world[y - 1][x + 1] === 'empty';
+      if (!leftUp && !rightUp) break;
+      x += leftUp && rightUp ? (random() < 0.5 ? -1 : 1) : leftUp ? -1 : 1;
+      while (y > 1 && world[y - 1][x] === 'empty') y--;
+    }
+    if (y < minY || world[y - 1][x] === 'empty') continue;
+    if (Math.hypot(x - spawn.x, y - spawn.y) < minSpawnDist) continue;
+    if (centres.some((c) => Math.hypot(x - c.x, y - c.y) < minGap)) continue;
+
+    const rx = gasPocketSpec.rxMin + Math.floor(random() * (gasPocketSpec.rxMax - gasPocketSpec.rxMin + 1));
+    const ry = gasPocketSpec.ryMin + Math.floor(random() * (gasPocketSpec.ryMax - gasPocketSpec.ryMin + 1));
+    const queue: Array<[number, number]> = [[x, y]];
+    const seen = new Set<number>([y * width + x]);
+    for (let head = 0; head < queue.length; head++) {
+      const [cx, cy] = queue[head];
+      for (const [nx, ny] of [[cx - 1, cy], [cx + 1, cy], [cx, cy + 1], [cx, cy - 1]] as const) {
+        if (!inside(world, nx, ny) || ny < minY || ny < y - 1) continue;
+        const key = ny * width + nx;
+        if (seen.has(key) || world[ny][nx] !== 'empty') continue;
+        if (((nx - x) / rx) ** 2 + ((ny - y) / ry) ** 2 > 1) continue;
+        if (Math.hypot(nx - spawn.x, ny - spawn.y) < minSpawnDist) continue;
+        seen.add(key);
+        queue.push([nx, ny]);
+      }
+    }
+    if (queue.length < gasPocketSpec.minCells) continue;
+    if (queue.some(([gx, gy]) =>
+      world[gy - 1][gx] === 'fire' || world[gy + 1][gx] === 'fire' ||
+      world[gy][gx - 1] === 'fire' || world[gy][gx + 1] === 'fire')) continue;
+    for (const [gx, gy] of queue) world[gy][gx] = 'gas';
+    centres.push({ x, y });
+  }
 }
 
 function carveSpawn(world: Cell[][]): void {

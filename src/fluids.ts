@@ -1,22 +1,27 @@
 import type { Cell } from './model';
 
-/** solid ground: what the player stands on and projectiles hit (air, water, gas and fire are not) */
+/** solid ground: what the player stands on and projectiles hit (air, water, gas, fire and smoke are not) */
 export function isTerrain(cell: Cell): boolean {
-  return cell !== 'empty' && cell !== 'water' && cell !== 'gas' && cell !== 'fire';
+  return cell !== 'empty' && cell !== 'water' && cell !== 'gas' && cell !== 'fire' && cell !== 'smoke';
 }
 
 export function isFluid(cell: Cell): boolean {
-  return cell === 'water' || cell === 'gas' || cell === 'fire';
+  return cell === 'water' || cell === 'gas' || cell === 'fire' || cell === 'smoke';
 }
 
 /** cells sand can fall into (and swap with) */
 function sandCanEnter(cell: Cell): boolean {
-  return cell === 'empty' || cell === 'water' || cell === 'gas' || cell === 'fire';
+  return cell === 'empty' || cell === 'water' || cell === 'gas' || cell === 'fire' || cell === 'smoke';
 }
 
 /** cells water can flow into (and swap with) */
 function waterCanEnter(cell: Cell): boolean {
-  return cell === 'empty' || cell === 'gas';
+  return cell === 'empty' || cell === 'gas' || cell === 'smoke';
+}
+
+/** cells gas and flames can rise into (air or lingering smoke) */
+function gasCanEnter(cell: Cell): boolean {
+  return cell === 'empty' || cell === 'smoke';
 }
 
 export interface FluidEvents {
@@ -34,82 +39,118 @@ const maxBlasts = 3;
 const maxFireSpots = 64; // cap on sampled fire cells reported per tick
 const fireSpotChance = 0.3; // chance a fire cell is sampled into FluidEvents.fires
 
+/** provisional tuning for post-fire smoke: rises slower than gas, pools under ceilings, and fades out */
+export const smokeSpec = {
+  spawnChance: 0.55, // chance a dying flame leaves a smoke cell behind
+  riseChance: 0.45, // chance per tick smoke tries to rise (slower than gas)
+  spreadChance: 0.4, // chance per tick smoke drifts sideways into empty air
+  fadeChance: 0.006, // chance per tick smoke dissipates back to empty
+} as const;
+
 let moved = new Uint32Array(0);
 
+function swapCells(world: Cell[][], width: number, mark: number, x: number, y: number, nx: number, ny: number): void {
+  const cell = world[y][x];
+  world[y][x] = world[ny][nx];
+  world[ny][nx] = cell;
+  moved[ny * width + nx] = mark;
+  moved[y * width + x] = mark;
+}
+
 /** one falling-sand step: sand falls and piles, water falls and levels out, gas rises and spreads under ceilings,
- * fire spreads through gas (and slowly through roots), rises a little, burns out, and is put out by water.
+ * fire spreads through gas (and slowly through roots), rises a little, burns out (sometimes into smoke), and is put out by water.
  * Each cell moves at most once per tick; the scan direction alternates so nothing drifts to one side. */
 export function stepFluids(world: Cell[][], tick: number, random: () => number = Math.random): FluidEvents {
   const height = world.length;
   const width = world[0].length;
+  const maxX = width - 1;
+  const maxY = height - 1;
   if (moved.length !== width * height) moved = new Uint32Array(width * height);
   const mark = (tick % 0xfffffffe) + 1;
-  const done = (x: number, y: number): boolean => moved[y * width + x] === mark;
-  const swap = (x: number, y: number, nx: number, ny: number): void => {
-    const cell = world[y][x];
-    world[y][x] = world[ny][nx];
-    world[ny][nx] = cell;
-    moved[ny * width + nx] = mark;
-    moved[y * width + x] = mark;
-  };
-  const inside = (x: number, y: number): boolean => x > 0 && x < width - 1 && y > 0 && y < height - 1;
   const leftToRight = tick % 2 === 0;
   const events: FluidEvents = { blasts: [], fires: [] };
 
   // falling things, bottom row first
   for (let y = height - 2; y > 0; y--) {
     const row = world[y];
-    for (let i = 1; i < width - 1; i++) {
-      const x = leftToRight ? i : width - 1 - i;
+    const rowOffset = y * width;
+    for (let i = 1; i < maxX; i++) {
+      const x = leftToRight ? i : maxX - i;
       const cell = row[x];
-      if ((cell !== 'sand' && cell !== 'water') || done(x, y)) continue;
+      if ((cell !== 'sand' && cell !== 'water') || moved[rowOffset + x] === mark) continue;
       const canEnter = cell === 'sand' ? sandCanEnter : waterCanEnter;
-      if (inside(x, y + 1) && canEnter(world[y + 1][x])) {
-        const fall = inside(x, y + 2) && canEnter(world[y + 2][x]) ? 2 : 1; // free fall: two cells per tick
-        swap(x, y, x, y + fall);
+      if (y + 1 < maxY && canEnter(world[y + 1][x])) {
+        const fall = y + 2 < maxY && canEnter(world[y + 2][x]) ? 2 : 1; // free fall: two cells per tick
+        swapCells(world, width, mark, x, y, x, y + fall);
         continue;
       }
       const d = random() < 0.5 ? -1 : 1;
-      if (inside(x + d, y + 1) && canEnter(world[y + 1][x + d])) { swap(x, y, x + d, y + 1); continue; }
-      if (inside(x - d, y + 1) && canEnter(world[y + 1][x - d])) { swap(x, y, x - d, y + 1); continue; }
+      const xd = x + d;
+      const xnd = x - d;
+      if (y + 1 < maxY && xd > 0 && xd < maxX && canEnter(world[y + 1][xd])) { swapCells(world, width, mark, x, y, xd, y + 1); continue; }
+      if (y + 1 < maxY && xnd > 0 && xnd < maxX && canEnter(world[y + 1][xnd])) { swapCells(world, width, mark, x, y, xnd, y + 1); continue; }
       if (cell === 'water') {
         // look both ways; flow towards a drop (a free cell below) if there is one, else as far as it can
-        const look = (dir: number): { reach: number; drop: boolean } => {
-          let reach = 0;
-          while (reach < flowReach && inside(x + dir * (reach + 1), y) && waterCanEnter(row[x + dir * (reach + 1)])) {
-            reach++;
-            if (inside(x + dir * reach, y + 1) && waterCanEnter(world[y + 1][x + dir * reach])) return { reach, drop: true };
-          }
-          return { reach, drop: false };
-        };
-        const a = look(d);
-        const b = look(-d);
-        const [dir, go] = a.drop || (!b.drop && a.reach >= b.reach) ? [d, a.reach] : [-d, b.reach];
-        if (go > 0) swap(x, y, x + dir * go, y);
+        let reachA = 0;
+        let dropA = false;
+        while (reachA < flowReach) {
+          const tx = x + d * (reachA + 1);
+          if (tx <= 0 || tx >= maxX || !waterCanEnter(row[tx])) break;
+          reachA++;
+          if (y + 1 < maxY && waterCanEnter(world[y + 1][tx])) { dropA = true; break; }
+        }
+        let reachB = 0;
+        let dropB = false;
+        while (reachB < flowReach) {
+          const tx = x - d * (reachB + 1);
+          if (tx <= 0 || tx >= maxX || !waterCanEnter(row[tx])) break;
+          reachB++;
+          if (y + 1 < maxY && waterCanEnter(world[y + 1][tx])) { dropB = true; break; }
+        }
+        const useA = dropA || (!dropB && reachA >= reachB);
+        const dir = useA ? d : -d;
+        const go = useA ? reachA : reachB;
+        if (go > 0) swapCells(world, width, mark, x, y, x + dir * go, y);
       }
     }
   }
 
   // rising things, top row first
-  for (let y = 1; y < height - 1; y++) {
+  for (let y = 1; y < maxY; y++) {
     const row = world[y];
-    for (let i = 1; i < width - 1; i++) {
-      const x = leftToRight ? i : width - 1 - i;
+    const rowOffset = y * width;
+    for (let i = 1; i < maxX; i++) {
+      const x = leftToRight ? i : maxX - i;
       const cell = row[x];
-      if ((cell !== 'gas' && cell !== 'fire') || done(x, y)) continue;
+      if ((cell !== 'gas' && cell !== 'fire' && cell !== 'smoke') || moved[rowOffset + x] === mark) continue;
       if (cell === 'gas') {
-        if (inside(x, y - 1) && world[y - 1][x] === 'empty') { swap(x, y, x, y - 1); continue; }
+        if (y > 1 && gasCanEnter(world[y - 1][x])) { swapCells(world, width, mark, x, y, x, y - 1); continue; }
         const d = random() < 0.5 ? -1 : 1;
-        if (inside(x + d, y - 1) && world[y - 1][x + d] === 'empty') { swap(x, y, x + d, y - 1); continue; }
-        if (inside(x + d, y) && row[x + d] === 'empty' && random() < 0.6) swap(x, y, x + d, y);
+        const xd = x + d;
+        if (y > 1 && xd > 0 && xd < maxX && gasCanEnter(world[y - 1][xd])) { swapCells(world, width, mark, x, y, xd, y - 1); continue; }
+        if (xd > 0 && xd < maxX && row[xd] === 'empty' && random() < 0.6) swapCells(world, width, mark, x, y, xd, y);
+        continue;
+      }
+      if (cell === 'smoke') {
+        if (random() < smokeSpec.fadeChance) { row[x] = 'empty'; continue; }
+        const d = random() < 0.5 ? -1 : 1;
+        const xd = x + d;
+        if (random() < smokeSpec.riseChance && y > 1) {
+          if (world[y - 1][x] === 'empty') { swapCells(world, width, mark, x, y, x, y - 1); continue; }
+          if (xd > 0 && xd < maxX && world[y - 1][xd] === 'empty') { swapCells(world, width, mark, x, y, xd, y - 1); continue; }
+        }
+        if (xd > 0 && xd < maxX && row[xd] === 'empty' && random() < smokeSpec.spreadChance) swapCells(world, width, mark, x, y, xd, y);
         continue;
       }
       // fire
       if (events.fires.length < maxFireSpots && random() < fireSpotChance) events.fires.push({ x, y });
+      if (world[y - 1][x] === 'water' || world[y + 1][x] === 'water' || row[x - 1] === 'water' || row[x + 1] === 'water') {
+        row[x] = 'empty';
+        continue;
+      }
       const neighbours: Array<[number, number]> = [[x, y - 1], [x, y + 1], [x - 1, y], [x + 1, y]];
-      if (neighbours.some(([nx, ny]) => world[ny][nx] === 'water')) { row[x] = 'empty'; continue; }
       for (const [nx, ny] of neighbours) {
-        if (!inside(nx, ny)) continue;
+        if (nx <= 0 || nx >= maxX || ny <= 0 || ny >= maxY) continue;
         const next = world[ny][nx];
         if (next === 'gas' || (next === 'wood' && random() < rootCatch)) {
           world[ny][nx] = 'fire';
@@ -117,8 +158,12 @@ export function stepFluids(world: Cell[][], tick: number, random: () => number =
           if (next === 'gas' && events.blasts.length < maxBlasts && random() < blastChance) events.blasts.push({ x: nx, y: ny });
         }
       }
-      if (random() < burnOut) { row[x] = 'empty'; continue; }
-      if (inside(x, y - 1) && world[y - 1][x] === 'empty' && random() < 0.3) swap(x, y, x, y - 1);
+      if (random() < burnOut) {
+        row[x] = random() < smokeSpec.spawnChance ? 'smoke' : 'empty';
+        if (row[x] === 'smoke') moved[rowOffset + x] = mark;
+        continue;
+      }
+      if (y > 1 && gasCanEnter(world[y - 1][x]) && random() < 0.3) swapCells(world, width, mark, x, y, x, y - 1);
     }
   }
   return events;

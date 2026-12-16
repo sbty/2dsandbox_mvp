@@ -1,4 +1,4 @@
-export type Cell = 'empty' | 'dirt' | 'sand' | 'stone' | 'moss' | 'wood' | 'ore' | 'water' | 'gas' | 'fire';
+export type Cell = 'empty' | 'dirt' | 'sand' | 'stone' | 'moss' | 'wood' | 'ore' | 'water' | 'gas' | 'fire' | 'smoke';
 export type Item = 'wood' | 'ore' | 'grain' | 'bomb' | 'ale' | 'weapon';
 export type PlayerMotion = 'idle' | 'walk' | 'jump' | 'attack' | 'hurt';
 export type EnemyState = 'wander' | 'chase' | 'attack';
