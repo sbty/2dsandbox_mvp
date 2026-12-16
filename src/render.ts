@@ -5,7 +5,9 @@ import { talentEffects } from './shop';
 import { shotgunStats } from './shotgun';
 import { weapons } from './weapons';
 import playerUrl from './assets/game/player.png';
+import merchantUrl from './assets/game/merchant.png';
 import goblinUrl from './assets/game/goblin_melee.png';
+import shotgunUrl from './assets/game/shotgun.png';
 import effectsUrl from './assets/game/world_effects.png';
 import debrisUrl from './assets/game/terrain_debris.png';
 import stoneUrl from './assets/game/stone_projectile.png';
@@ -17,10 +19,23 @@ import mossUrl from './assets/game/terrain_moss_rock.png';
 
 export const cellSize = 1;
 const playerCell = { w: 16, h: 24, feet: 22 }; // feet = row of the soles inside a cell
+const merchantCell = { w: 16, h: 24, feet: 22, frames: 4, ticksPerFrame: 18 };
 const goblinCell = { w: 16, h: 20, feet: 18 }; // goblin_melee.json: 16x20 cells, soles at row 18..19
 // characters are drawn larger than their sheet cells so they read in the dark cave;
 // visual only -- collision (playerBody / goblinSpec) is unchanged, soles stay on the same point
 const characterScale = 2;
+/** shotgun.png: 16x8 right-facing horizontal sprite, grip pivot at (5, 4), drawn at characterScale (2x -> 32x16) */
+const gunOverlay = {
+  w: 16,
+  h: 8,
+  originX: 5,
+  originY: 4,
+  scale: characterScale,
+  chestHeight: 12,
+  recoilShotgunPx: 4,
+  recoilGunPx: 2,
+  recoilTicks: 6,
+} as const;
 const effectCell = 16;
 const debrisCell = 8;
 const shotCell = 8;
@@ -59,7 +74,16 @@ function image(url: string): HTMLImageElement {
   return img;
 }
 
-const sheets = { player: image(playerUrl), goblin: image(goblinUrl), effects: image(effectsUrl), debris: image(debrisUrl), stone: image(stoneUrl), bullet: image(bulletUrl) };
+const sheets = {
+  player: image(playerUrl),
+  merchant: image(merchantUrl),
+  goblin: image(goblinUrl),
+  shotgun: image(shotgunUrl),
+  effects: image(effectsUrl),
+  debris: image(debrisUrl),
+  stone: image(stoneUrl),
+  bullet: image(bulletUrl),
+};
 const textures: Partial<Record<Material, Texture>> = {};
 
 function loadTexture(url: string, key: Material): void {
@@ -534,35 +558,23 @@ function drawNuggets(ctx: CanvasRenderingContext2D, game: GameState, cameraX: nu
   }
 }
 
-/** the merchant reuses the player sheet with a teal-and-gold tint, a label, and a trade prompt */
-let merchantSheet: HTMLCanvasElement | null = null;
-function tintedMerchantSheet(): HTMLCanvasElement | null {
-  if (merchantSheet) return merchantSheet;
-  if (!ready(sheets.player)) return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = sheets.player.naturalWidth;
-  canvas.height = sheets.player.naturalHeight;
-  const g = canvas.getContext('2d');
-  if (!g) return null;
-  g.drawImage(sheets.player, 0, 0);
-  g.globalCompositeOperation = 'source-atop';
-  g.fillStyle = 'rgba(38, 120, 110, 0.45)';
-  g.fillRect(0, 0, canvas.width, canvas.height);
-  merchantSheet = canvas;
-  return canvas;
+export function merchantFrame(tick: number): number {
+  // merchant.png: 0-3 gentle breathing/lantern-sway idle loop
+  return Math.floor(Math.max(0, tick) / merchantCell.ticksPerFrame) % merchantCell.frames;
 }
 
 function drawMerchant(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
-  const sheet = tintedMerchantSheet();
   const x = Math.floor(game.merchant.x - cameraX);
-  const w = playerCell.w * characterScale;
-  const h = playerCell.h * characterScale;
-  const y = Math.floor(game.merchant.y) - playerCell.feet * characterScale;
-  if (sheet) {
+  const w = merchantCell.w * characterScale;
+  const h = merchantCell.h * characterScale;
+  const y = Math.floor(game.merchant.y) - merchantCell.feet * characterScale;
+  if (ready(sheets.merchant)) {
+    const frame = merchantFrame(game.tick);
+    const sx = (frame % merchantCell.frames) * merchantCell.w;
     ctx.save();
     ctx.translate(x, 0);
     if (game.merchant.facing < 0) ctx.scale(-1, 1);
-    ctx.drawImage(sheet, 0, 0, playerCell.w, playerCell.h, -w / 2, y, w, h);
+    ctx.drawImage(sheets.merchant, sx, 0, merchantCell.w, merchantCell.h, -w / 2, y, w, h);
     ctx.restore();
   }
   // a little pile of gold at his feet and a name label, so he reads as a shop, not an enemy
@@ -581,7 +593,36 @@ function drawMerchant(ctx: CanvasRenderingContext2D, game: GameState, cameraX: n
   ctx.textAlign = 'left';
 }
 
-function drawPlayer(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
+function activeFirearm(game: GameState): 'shotgun' | 'gun' | null {
+  const id = game.slots[game.activeSlot];
+  return id === 'shotgun' || id === 'gun' ? id : null;
+}
+
+function playerDisplayFacing(game: GameState, aim?: { x: number; y: number }): -1 | 1 {
+  if (activeFirearm(game) && aim && Math.abs(aim.x - game.player.x) > 0.5) {
+    return aim.x < game.player.x ? -1 : 1;
+  }
+  return game.player.facing;
+}
+
+function gunRecoilPx(game: GameState, weapon: 'shotgun' | 'gun'): number {
+  if (game.cooldown <= 0) return 0;
+  if (weapon === 'shotgun') {
+    if (game.player.slowTicks <= 0) return 0;
+    const stats = shotgunStats(game.shotgun);
+    const full = game.burst ? stats.burstInterval : stats.cooldown;
+    const elapsed = Math.max(0, full - game.cooldown);
+    return elapsed < gunOverlay.recoilTicks
+      ? gunOverlay.recoilShotgunPx * (1 - elapsed / gunOverlay.recoilTicks)
+      : 0;
+  }
+  const elapsed = Math.max(0, weapons.gun.cooldown - game.cooldown);
+  return elapsed < gunOverlay.recoilTicks
+    ? gunOverlay.recoilGunPx * (1 - elapsed / gunOverlay.recoilTicks)
+    : 0;
+}
+
+function drawPlayer(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number, aim?: { x: number; y: number }): void {
   if (!ready(sheets.player)) return;
   const x = Math.floor(game.player.x - cameraX);
   const w = playerCell.w * characterScale;
@@ -590,12 +631,40 @@ function drawPlayer(ctx: CanvasRenderingContext2D, game: GameState, cameraX: num
   const frame = playerFrame(game.player.motion, game.player.motionFrame);
   const sx = (frame % 4) * playerCell.w;
   const sy = Math.floor(frame / 4) * playerCell.h;
+  const facing = playerDisplayFacing(game, aim);
   ctx.save();
   // damage blink: fade the sprite in and out while blinkTicks runs (phase from animationTick so continuous fire damage keeps blinking)
   if (game.player.blinkTicks > 0 && Math.floor(game.player.animationTick / damageBlink.intervalTicks) % 2 === 1) ctx.globalAlpha = 0.2;
   ctx.translate(x, 0);
-  if (game.player.facing < 0) ctx.scale(-1, 1);
+  if (facing < 0) ctx.scale(-1, 1);
   ctx.drawImage(sheets.player, sx, sy, playerCell.w, playerCell.h, -w / 2, y, w, h);
+  ctx.restore();
+}
+
+function drawGunOverlay(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number, aim?: { x: number; y: number }): void {
+  const weapon = activeFirearm(game);
+  if (!weapon || !ready(sheets.shotgun)) return;
+  const facing = playerDisplayFacing(game, aim);
+  const pivotWorldX = game.player.x;
+  const pivotWorldY = game.player.y - gunOverlay.chestHeight;
+  const angle = aim
+    ? Math.atan2(aim.y - pivotWorldY, aim.x - pivotWorldX)
+    : (facing < 0 ? Math.PI : 0);
+  const recoil = gunRecoilPx(game, weapon);
+  const sx = Math.floor(pivotWorldX - cameraX - Math.cos(angle) * recoil);
+  const sy = Math.floor(pivotWorldY - Math.sin(angle) * recoil);
+  const scale = gunOverlay.scale;
+  ctx.save();
+  if (game.player.blinkTicks > 0 && Math.floor(game.player.animationTick / damageBlink.intervalTicks) % 2 === 1) ctx.globalAlpha = 0.2;
+  ctx.translate(sx, sy);
+  ctx.rotate(angle);
+  if (facing < 0) ctx.scale(1, -1);
+  ctx.drawImage(
+    sheets.shotgun,
+    0, 0, gunOverlay.w, gunOverlay.h,
+    -gunOverlay.originX * scale, -gunOverlay.originY * scale,
+    gunOverlay.w * scale, gunOverlay.h * scale,
+  );
   ctx.restore();
 }
 
@@ -756,7 +825,8 @@ export function render(ctx: CanvasRenderingContext2D, game: GameState, aim?: { x
   drawNuggets(ctx, game, cameraX);
   drawMerchant(ctx, game, cameraX);
   drawEnemies(ctx, game, cameraX);
-  drawPlayer(ctx, game, cameraX);
+  drawPlayer(ctx, game, cameraX, aim);
+  drawGunOverlay(ctx, game, cameraX, aim);
   drawProjectiles(ctx, game.projectiles, cameraX);
   drawParticles(ctx, game.particles, cameraX);
   drawEffects(ctx, game, cameraX);
