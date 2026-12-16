@@ -59,6 +59,7 @@ const lighting = {
   cell: 4,
   ambient: [0.26, 0.27, 0.38] as RGB,
   airDecay: 0.945, // light kept per light-cell step through air
+  smokeDecay: 0.905, // ...slightly softened through lingering smoke
   solidDecay: 0.5, // ...and through solid rock
   lantern: { color: [1, 0.78, 0.5] as RGB, intensity: 1.3 },
   fire: { color: [1, 0.5, 0.2] as RGB, intensity: 0.95 },
@@ -115,11 +116,12 @@ function hash(x: number, y: number): number {
 
 
 
-type Ground = Exclude<Cell, 'empty' | 'water' | 'gas' | 'fire'>;
+type Ground = Exclude<Cell, 'empty' | 'water' | 'gas' | 'fire' | 'smoke'>;
 const flat: Record<Ground, RGB> = { dirt: [70, 44, 37], sand: [143, 109, 54], stone: [45, 51, 68], moss: [44, 58, 46], wood: [118, 76, 49], ore: gold };
 const textureOf: Record<Ground, Material> = { dirt: 'dirt', sand: 'sand', stone: 'rock', moss: 'moss', wood: 'dirt', ore: 'rock' };
 const water = { body: [34, 88, 160] as RGB, deep: [24, 64, 128] as RGB, crest: [150, 206, 240] as RGB, under: [70, 140, 210] as RGB };
 const gasTint: RGB = [128, 150, 64];
+const smokeTint: RGB = [182, 188, 202];
 const flame: readonly RGB[] = [[255, 246, 192], [255, 211, 77], [255, 138, 42], [224, 67, 31]];
 
 
@@ -223,15 +225,24 @@ function buildLight(game: GameState, cameraX: number, width: number, height: num
   r.fill(lighting.ambient[0]);
   g.fill(lighting.ambient[1]);
   b.fill(lighting.ambient[2]);
-  // how solid each light cell is decides how fast light dies crossing it (4 samples per cell)
+  // how solid (or smoky) each light cell is decides how fast light dies crossing it (4 samples per cell)
   for (let j = 0; j < gh; j++) {
-    const sy = (j - 1) * cell + cell / 2 + m;
+    const wy = (j - 1) * cell + cell / 2;
+    const sy = wy + m;
     const rowA = (sy - 1) * solidWidth + m;
     const rowB = (sy + 1) * solidWidth + m;
+    const wRowA = game.world[wy - 1];
+    const wRowB = game.world[wy + 1];
     for (let i = 0; i < gw; i++) {
       const sx = (i - 1) * cell + cell / 2;
       const count = solid[rowA + sx - 1] + solid[rowA + sx + 1] + solid[rowB + sx - 1] + solid[rowB + sx + 1];
-      decay[j * gw + i] = lighting.airDecay + (lighting.solidDecay - lighting.airDecay) * (count / 4);
+      const wx = sx + cameraX;
+      const smokeCount =
+        (wRowA?.[wx - 1] === 'smoke' ? 1 : 0) + (wRowA?.[wx + 1] === 'smoke' ? 1 : 0) +
+        (wRowB?.[wx - 1] === 'smoke' ? 1 : 0) + (wRowB?.[wx + 1] === 'smoke' ? 1 : 0);
+      decay[j * gw + i] = lighting.airDecay +
+        (lighting.solidDecay - lighting.airDecay) * (count / 4) +
+        (lighting.smokeDecay - lighting.airDecay) * (smokeCount / 4);
     }
   }
   const addSource = (sx: number, sy: number, color: RGB, intensity: number): void => {
@@ -416,6 +427,16 @@ function drawTerrain(image: ImageData, game: GameState, cameraX: number): void {
           cr = background[0] + (gasTint[0] - background[0]) * t;
           cg = background[1] + (gasTint[1] - background[1]) * t;
           cb = background[2] + (gasTint[2] - background[2]) * t;
+        } else if (worldCell === 'smoke') {
+          const n = wallNoise[((y & 255) << 8) | (x & 255)] * 0.7 + wallNoise[(((y >> 1) & 255) << 8) | ((x >> 1) & 255)] * 0.3;
+          const depth = 1 - 0.35 * Math.min(1, y / worldHeight);
+          const wr = (wallDark[0] + (wallLight[0] - wallDark[0]) * n) * depth;
+          const wg = (wallDark[1] + (wallLight[1] - wallDark[1]) * n) * depth;
+          const wb = (wallDark[2] + (wallLight[2] - wallDark[2]) * n) * depth;
+          const t = 0.3 + 0.06 * (hash((x + (tick >> 3)) >> 2, (y + (tick >> 2)) >> 2) & 3);
+          cr = wr + (smokeTint[0] - wr) * t;
+          cg = wg + (smokeTint[1] - wg) * t;
+          cb = wb + (smokeTint[2] - wb) * t;
         } else {
           const above = aboveRow?.[x];
           if (above !== 'water' && !isTerrainCell(above)) {
@@ -482,6 +503,12 @@ function drawTerrain(image: ImageData, game: GameState, cameraX: number): void {
         if (cr < f[0] * 0.9) cr = f[0] * 0.9;
         if (cg < f[1] * 0.9) cg = f[1] * 0.9;
         if (cb < f[2] * 0.9) cb = f[2] * 0.9;
+      } else if (worldCell === 'smoke') {
+        // keep a dim cool-grey mist floor so smoke remains readable in unlit deep caverns without emitting light
+        const mist = 14 + 3 * (hash((x + (tick >> 3)) >> 2, (y + (tick >> 2)) >> 2) & 3);
+        if (cr < mist) cr = mist;
+        if (cg < mist + 1) cg = mist + 1;
+        if (cb < mist + 5) cb = mist + 5;
       }
       data[offset] = cr;
       data[offset + 1] = cg;
