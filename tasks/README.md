@@ -86,8 +86,12 @@ PR本文には、少なくとも次の4項目を書いてください。
 |---|---|---|---|
 | [task-06](task-06-goblin-respawn.md) | ゴブリンの再湧き | ゲーム側コード（`src/game.ts` 周り。`src/render.ts` は触らない） | `feature/goblin-respawn` |
 | [task-07](task-07-merchant-gun-art.md) | 商人の専用スプライトと銃オーバーレイ素材 | 素材生成（`C:\prj\pixel3d`）＋ゲーム側 `src/render.ts` の商人・銃描画のみ | `feature/merchant-gun-art` |
+| [task-08](task-08-slinger-goblin.md) | 投石ゴブリン（遠距離の敵） | ゲーム側コード（`src/game.ts` / `src/model.ts`、描画は `src/render.ts` の敵描画のみ。`src/fluids.ts` / `src/lab.ts` は触らない） | `feature/slinger-goblin` |
+| [task-09](task-09-smoke-gas.md) | 煙とガス溜まり | 物質シミュレーション（`src/fluids.ts` / `src/lab.ts` 中心。`src/model.ts` / `src/render.ts` は煙の最小限の追随のみ、`src/game.ts` のルールは触らない） | `feature/smoke-gas` |
 
-task-06 と task-07 は触るファイルが重ならないよう分けてあるので、並行実施してよい。マージ順に依存はない。task-01〜04 は実施済みで、経緯の記録として残してある。
+task-06 と task-07 は触るファイルが重ならないよう分けてあるので、並行実施してよい。マージ順に依存はない。task-01〜04 と task-06 は実施済みで、経緯の記録として残してある。
+
+task-08 と task-09 も並行実施してよいが、着手条件が違う。task-08 は `src/render.ts` の敵描画を触るため、同じファイルを触る task-07 のマージ後に着手する。task-09 は task-07 のマージを待たずに先行開始してよい。両タスクとも `docs/SPEC.md` と `AGENTS.md` を触るので、その2ファイルのコンフリクトは後にマージする側が解消する。
 
 ## 素材の受け渡し
 
