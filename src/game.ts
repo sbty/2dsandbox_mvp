@@ -2,7 +2,7 @@ import { canCraft, craft, recipes } from './crafting';
 import { ignite, isTerrain, stepFluids } from './fluids';
 import { clearTerrain, defaultLab, generateTerrain, hardness, mulberry32, spawnPoint } from './lab';
 import { playerBody } from './model';
-import type { BarrelId, Cell, EffectKind, Enemy, GameInput, GameState, GripId, Inventory, LabSettings, PartOffer, Particle, ParticleKind, Projectile, TalentId, TriggerId } from './model';
+import type { BarrelId, Cell, EffectKind, Enemy, GameInput, GameState, GripId, Inventory, LabSettings, PartOffer, Particle, ParticleKind, Projectile, TalentId, TriggerId, WaterSpring } from './model';
 import { goldDrop, merchantRange, rollOffer, rollOffers, talentEffects, talentIds, talentPrice, talents } from './shop';
 import { barrels, defaultShotgunBuild, grips, shotgunStats, triggers, type ShotgunStats } from './shotgun';
 import { defaultSlots, weapons } from './weapons';
@@ -86,10 +86,12 @@ function scaleOf(game: GameState): number {
 /** the lab: a closed room (stone border) filled by the terrain generator, player at the spawn point */
 export function createGame(width = 768, height = 480, settings: LabSettings = defaultLab): GameState {
   const world = Array.from({ length: height }, () => Array.from({ length: width }, (): Cell => 'empty'));
-  generateTerrain(world, settings);
+  const springs: WaterSpring[] = [];
+  generateTerrain(world, settings, springs);
   const spawn = spawnPoint(world);
   const game: GameState = {
     world,
+    springs,
     player: { x: spawn.x, y: spawn.y, velocityX: 0, velocityY: 0, facing: 1, motion: 'idle', motionFrame: 0, animationTick: 0, attackTicks: 0, speed: 1, aleTicks: 0, weaponLevel: 0, health: maxHealth, maxHealth, hurtTicks: 0, blinkTicks: 0, slowTicks: 0, slowFactor: 1 },
     enemies: [], nextEnemyId: 1, goblinRespawnTicks: 0,
     gold: 0, nuggets: [],
@@ -151,7 +153,7 @@ function respawn(game: GameState): void {
 /** regenerate the lab with new settings and put the player back at the spawn point */
 export function regenerate(game: GameState, settings: LabSettings): void {
   game.lab = { ...settings };
-  generateTerrain(game.world, game.lab);
+  generateTerrain(game.world, game.lab, game.springs);
   respawn(game);
   spawnEnemies(game);
   game.nuggets = [];
@@ -161,7 +163,7 @@ export function regenerate(game: GameState, settings: LabSettings): void {
 }
 
 export function clearLab(game: GameState, keepFloor: boolean): void {
-  clearTerrain(game.world, keepFloor);
+  clearTerrain(game.world, keepFloor, game.springs);
   game.enemyStones = [];
   game.enemies = [];
   game.goblinRespawnTicks = 0;
@@ -1070,7 +1072,7 @@ export function updateGame(game: GameState, input: GameInput, random: () => numb
   stepMerchant(game);
   stepNuggets(game);
   game.tick += 1;
-  const fluidEvents = stepFluids(game.world, game.tick, random);
+  const fluidEvents = stepFluids(game.world, game.tick, random, game.springs);
   for (const blast of fluidEvents.blasts) {
     breakCircle(game, blast.x, blast.y, gasBlastRadius, 1);
     blastDamage(game, blast.x, blast.y, gasBlastRadius, damage.gasBlast, random);

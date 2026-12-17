@@ -1,7 +1,7 @@
-import { ignite, stepFluids } from '../src/fluids';
-import { clearLab, createGame, spawnGoblin, updateGame } from '../src/game';
-import { clearTerrain, gasPocketSpec, generateTerrain, mulberry32, paint, spawnPoint } from '../src/lab';
-import type { Cell } from '../src/model';
+import { ignite, stepFluids, waterSpringSpec } from '../src/fluids';
+import { clearLab, createGame, regenerate, spawnGoblin, updateGame } from '../src/game';
+import { clearTerrain, gasPocketSpec, generateTerrain, mulberry32, paint, spawnPoint, waterPoolSpec, waterSpringPlaceSpec } from '../src/lab';
+import type { Cell, WaterSpring } from '../src/model';
 import { describe, expect, it } from 'vitest';
 
 /** an empty room with a stone border */
@@ -282,5 +282,124 @@ describe('smoke and deep gas pockets', () => {
     generateTerrain(b, { seed: 42, density: 0.5 });
     expect(a).toEqual(b);
     expect(count(a, 'gas')).toBeGreaterThan(0);
+  });
+});
+
+describe('natural water pools and rock-wall springs', () => {
+  it('places deep water pools and springs away from spawn and the merchant without draining out on start', () => {
+    const game = createGame(768, 480, { seed: 1, density: 0.5 });
+    const spawn = spawnPoint(game.world);
+    const poolMinY = Math.floor(480 * waterPoolSpec.minDepth);
+    const springMinY = Math.floor(480 * waterSpringPlaceSpec.minDepth);
+    let waterCells = 0;
+
+    for (let y = 1; y < 479; y++) {
+      for (let x = 1; x < 767; x++) {
+        if (game.world[y][x] !== 'water') continue;
+        waterCells++;
+        expect(y).toBeGreaterThanOrEqual(poolMinY);
+        expect(Math.hypot(x - spawn.x, y - spawn.y)).toBeGreaterThanOrEqual(waterPoolSpec.minSpawnDistance);
+        expect(Math.hypot(x - game.merchant.x, y - game.merchant.y)).toBeGreaterThan(100);
+      }
+    }
+    expect(waterCells).toBeGreaterThanOrEqual(waterPoolSpec.minCells);
+    expect(game.springs.length).toBeGreaterThan(0);
+    expect(game.springs.length).toBeLessThanOrEqual(waterSpringPlaceSpec.count);
+
+    for (const spring of game.springs) {
+      expect(spring.y).toBeGreaterThanOrEqual(springMinY);
+      expect(['stone', 'moss']).toContain(game.world[spring.y][spring.x]);
+      expect(game.world[spring.outY][spring.outX]).toBe('empty');
+      expect(Math.hypot(spring.x - spawn.x, spring.y - spawn.y)).toBeGreaterThanOrEqual(waterSpringPlaceSpec.minSpawnDistance);
+      expect(Math.hypot(spring.x - game.merchant.x, spring.y - game.merchant.y)).toBeGreaterThan(100);
+      expect(spring.remaining).toBe(waterSpringSpec.maxOutput);
+    }
+
+    // Without active springs, generated pools sit in sealed basins and keep both spawn and merchant dry
+    const settled = game.world.map((row) => [...row]);
+    const rng = mulberry32(909);
+    for (let tick = 1; tick <= 120; tick++) stepFluids(settled, tick, rng);
+    expect(count(settled, 'water')).toBe(waterCells);
+    expect(settled[Math.floor(spawn.y)][Math.floor(spawn.x)]).toBe('empty');
+    expect(settled[Math.floor(game.merchant.y)][Math.floor(game.merchant.x)]).toBe('empty');
+  });
+
+  it('reproduces identical water pools and springs for the same seed', () => {
+    const worldA = Array.from({ length: 480 }, () => Array.from({ length: 768 }, (): Cell => 'empty'));
+    const worldB = Array.from({ length: 480 }, () => Array.from({ length: 768 }, (): Cell => 'empty'));
+    const springsA: WaterSpring[] = [];
+    const springsB: WaterSpring[] = [];
+    generateTerrain(worldA, { seed: 12, density: 0.5 }, springsA);
+    generateTerrain(worldB, { seed: 12, density: 0.5 }, springsB);
+    expect(worldA).toEqual(worldB);
+    expect(springsA).toEqual(springsB);
+    expect(count(worldA, 'water')).toBeGreaterThan(0);
+    expect(springsA.length).toBeGreaterThan(0);
+  });
+
+  it('seeps water into a basin over time and stops at the per-spring cap', () => {
+    const world = room(24, 20);
+    world[3][12] = 'stone';
+    const cap = 10;
+    const springs: WaterSpring[] = [{ x: 12, y: 3, outX: 12, outY: 4, remaining: cap }];
+    const rng = mulberry32(515);
+
+    for (let tick = 1; tick <= waterSpringSpec.intervalTicks * 40; tick++) {
+      stepFluids(world, tick, rng, springs);
+    }
+    expect(springs[0].remaining).toBe(0);
+    expect(count(world, 'water')).toBe(cap);
+
+    // Further ticks emit nothing once the cap is exhausted
+    for (let tick = 1; tick <= waterSpringSpec.intervalTicks * 10; tick++) {
+      stepFluids(world, tick, () => 0, springs);
+    }
+    expect(count(world, 'water')).toBe(cap);
+    expect(world[18].includes('water')).toBe(true);
+  });
+
+  it('skips emission without displacing terrain when the outlet is blocked, and stops if host rock is broken', () => {
+    const world = room(20, 16);
+    world[4][10] = 'stone';
+    world[5][10] = 'dirt'; // blocks the outlet
+    const springs: WaterSpring[] = [{ x: 10, y: 4, outX: 10, outY: 5, remaining: 5 }];
+
+    for (let tick = 0; tick < waterSpringSpec.intervalTicks * 6; tick++) {
+      stepFluids(world, tick, () => 0, springs);
+    }
+    expect(world[5][10]).toBe('dirt');
+    expect(count(world, 'water')).toBe(0);
+    expect(springs[0].remaining).toBe(5);
+
+    // Unblocking the outlet allows one drop, then breaking the host rock stops the spring permanently
+    world[5][10] = 'empty';
+    stepFluids(world, waterSpringSpec.intervalTicks, () => 0, springs);
+    expect(count(world, 'water')).toBe(1);
+    expect(springs[0].remaining).toBe(4);
+
+    world[4][10] = 'empty';
+    for (let tick = 1; tick <= waterSpringSpec.intervalTicks * 4; tick++) {
+      stepFluids(world, tick, () => 0, springs);
+    }
+    expect(springs[0].remaining).toBe(0);
+    expect(count(world, 'water')).toBe(1);
+  });
+
+  it('clears and replaces springs cleanly on clearLab and regenerate', () => {
+    const game = createGame(768, 480, { seed: 1, density: 0.5 });
+    expect(game.springs.length).toBeGreaterThan(0);
+
+    clearLab(game, false);
+    expect(game.springs).toHaveLength(0);
+    for (let i = 0; i < waterSpringSpec.intervalTicks * 3; i++) updateGame(game, {}, () => 0);
+    expect(count(game.world, 'water')).toBe(0);
+
+    regenerate(game, { seed: 4, density: 0.5 });
+    const fresh = createGame(768, 480, { seed: 4, density: 0.5 });
+    expect(game.springs).toEqual(fresh.springs);
+    expect(game.springs.length).toBeGreaterThan(0);
+
+    clearLab(game, true);
+    expect(game.springs).toHaveLength(0);
   });
 });
