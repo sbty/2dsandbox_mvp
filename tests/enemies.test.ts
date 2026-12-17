@@ -1,4 +1,4 @@
-import { clearLab, createGame, goblinRespawn, goblinSpec, maxHealth, regenerate, slingerSpec, spawnGoblin, updateGame } from '../src/game';
+import { clearLab, createGame, eliteSpec, goblinRespawn, goblinSpec, maxHealth, regenerate, slingerSpec, spawnGoblin, updateGame } from '../src/game';
 import { isTerrain } from '../src/fluids';
 import { paint, spawnPoint } from '../src/lab';
 import type { GameState } from '../src/model';
@@ -334,5 +334,55 @@ describe('slinger goblin', () => {
     const gold = drops('slinger');
     expect(gold.length).toBeGreaterThan(0);
     expect(gold).toEqual(drops('melee'));
+  });
+});
+
+describe('elite goblins', () => {
+  it('keeps at most one elite in seeded groups and respawns', () => {
+    let foundElite = false;
+    for (let seed = 1; seed <= 30; seed++) {
+      const game = createGame(480, 100, { seed, density: 0.55 });
+      const elites = game.enemies.filter((enemy) => enemy.elite);
+      expect(elites.length).toBeLessThanOrEqual(eliteSpec.count);
+      foundElite ||= elites.length === 1;
+      expect(game.enemies.filter((enemy) => enemy.kind === 'slinger')).toHaveLength(1);
+    }
+    expect(foundElite).toBe(true);
+
+    const game = arena(400, 80, 30, 60);
+    for (let y = 1; y < 60; y++) game.world[y][160] = 'stone';
+    game.goblinRespawnTicks = goblinRespawn.intervalTicks - 1;
+    const rolls = [0.6, 0, 0, 0];
+    updateGame(game, {}, () => rolls.shift() ?? 0);
+    expect(game.enemies).toHaveLength(1);
+    expect(game.enemies[0].elite).toBe(true);
+    game.goblinRespawnTicks = goblinRespawn.intervalTicks - 1;
+    updateGame(game, {}, () => 0);
+    expect(game.enemies.filter((enemy) => enemy.elite)).toHaveLength(1);
+    expect(game.enemies.filter((enemy) => enemy.kind === 'slinger')).toHaveLength(1);
+  });
+
+  it('has more health, heavier melee and stone attacks, and a larger gold reward', () => {
+    const melee = arena(160, 60, 50, 45);
+    const eliteMelee = spawnGoblin(melee, 58, 44, -1, 'melee', true);
+    expect(eliteMelee.maxHealth).toBe(goblinSpec.maxHealth * eliteSpec.healthMultiplier);
+    updateGame(melee, {}, () => 0.5);
+    expect(melee.player.health).toBe(maxHealth - goblinSpec.attackDamage * eliteSpec.attackMultiplier);
+
+    const slinger = arena(240, 80, 30, 60);
+    spawnGoblin(slinger, 120, 59, -1, 'slinger', true);
+    updateGame(slinger, {}, () => 0.5);
+    expect(slinger.enemyStones[0].damage).toBe(slingerSpec.damage * eliteSpec.attackMultiplier);
+
+    const dropValue = (elite: boolean): number => {
+      const game = arena(240, 60, 30, 45);
+      game.activeSlot = game.slots.indexOf('gun');
+      const enemy = spawnGoblin(game, 65, 44, -1, 'melee', elite);
+      enemy.health = 10;
+      updateGame(game, { use: true, aim: { x: 65, y: 35 } }, () => 0.5);
+      for (let tick = 0; tick < 20 && game.enemies.length; tick++) updateGame(game, {}, () => 0.5);
+      return game.nuggets.reduce((total, nugget) => total + nugget.value, 0);
+    };
+    expect(dropValue(true)).toBeGreaterThan(dropValue(false));
   });
 });

@@ -87,10 +87,14 @@ export interface EnemyStone {
   vx: number;
   vy: number;
   age: number;
+  /** elite slingers throw a heavier stone; omitted stones keep the normal damage */
+  damage?: number;
 }
 
 export interface Enemy {
   kind: 'melee' | 'slinger';
+  /** elite status is independent from the melee/slinger combat role */
+  elite: boolean;
   id: number;
   x: number;
   y: number;

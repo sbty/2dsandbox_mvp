@@ -538,6 +538,7 @@ function goblinFrame(motion: EnemyMotion, frame: number): number {
 }
 
 let slingerSheet: HTMLCanvasElement | undefined;
+let eliteSheet: HTMLCanvasElement | undefined;
 
 function tintedSlingerSheet(): HTMLCanvasElement {
   if (slingerSheet) return slingerSheet;
@@ -550,6 +551,20 @@ function tintedSlingerSheet(): HTMLCanvasElement {
   ctx.fillStyle = 'rgba(65, 207, 255, 0.55)';
   ctx.fillRect(0, 0, sheet.width, sheet.height);
   slingerSheet = sheet;
+  return sheet;
+}
+
+function tintedEliteSheet(): HTMLCanvasElement {
+  if (eliteSheet) return eliteSheet;
+  const sheet = document.createElement('canvas');
+  sheet.width = sheets.goblin.naturalWidth;
+  sheet.height = sheets.goblin.naturalHeight;
+  const ctx = sheet.getContext('2d')!;
+  ctx.drawImage(sheets.goblin, 0, 0);
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.fillStyle = 'rgba(204, 74, 154, 0.62)';
+  ctx.fillRect(0, 0, sheet.width, sheet.height);
+  eliteSheet = sheet;
   return sheet;
 }
 
@@ -573,13 +588,14 @@ function drawEnemies(ctx: CanvasRenderingContext2D, game: GameState, cameraX: nu
     ctx.save();
     ctx.translate(x, 0);
     if (enemy.facing < 0) ctx.scale(-1, 1);
-    ctx.drawImage(enemy.kind === 'slinger' ? tintedSlingerSheet() : sheets.goblin, sx, sy, goblinCell.w, goblinCell.h, -w / 2, y, w, h);
+    const sheet = enemy.elite ? tintedEliteSheet() : enemy.kind === 'slinger' ? tintedSlingerSheet() : sheets.goblin;
+    ctx.drawImage(sheet, sx, sy, goblinCell.w, goblinCell.h, -w / 2, y, w, h);
     ctx.restore();
     if (enemy.health < enemy.maxHealth) {
       const barWidth = 12 * characterScale;
       ctx.fillStyle = '#2a1418';
       ctx.fillRect(x - barWidth / 2, y - 3, barWidth, 2);
-      ctx.fillStyle = enemy.hurtTicks > 5 ? '#ffffff' : '#d84a38';
+      ctx.fillStyle = enemy.hurtTicks > 5 ? '#ffffff' : enemy.elite ? '#cc4a9a' : '#d84a38';
       ctx.fillRect(x - barWidth / 2, y - 3, Math.max(1, Math.ceil(barWidth * (enemy.health / enemy.maxHealth))), 2);
     }
   }

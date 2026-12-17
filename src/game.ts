@@ -65,6 +65,17 @@ export const slingerSpec = {
   radius: 2, power: 1,
 } as const;
 
+/** tuning table for the rare elite variant; it keeps the normal enemy body and AI */
+export const eliteSpec = {
+  count: 1,
+  initialChance: 0.35,
+  respawnChance: 0.15,
+  healthMultiplier: 3,
+  attackMultiplier: 1.5,
+  speedMultiplier: 1.15,
+  gold: { minCount: 3, maxCount: 6, valueMultiplier: 1.25 },
+} as const;
+
 /** 25 seconds at 60 ticks/s; one enemy per attempt, capped by goblinSpec.count. */
 export const goblinRespawn = { intervalTicks: 1500, minMerchantDistance: 64, columnAttempts: 24 } as const;
 
@@ -193,8 +204,9 @@ function hasLineOfSight(game: GameState, x0: number, y0: number, x1: number, y1:
 }
 
 /** place one goblin at foot (x, y) and add it to the lab */
-export function spawnGoblin(game: GameState, x: number, y: number, facing: -1 | 1 = -1, kind: Enemy['kind'] = 'melee'): Enemy {
-  const maxHealth = kind === 'slinger' ? slingerSpec.maxHealth : goblinSpec.maxHealth;
+export function spawnGoblin(game: GameState, x: number, y: number, facing: -1 | 1 = -1, kind: Enemy['kind'] = 'melee', elite = false): Enemy {
+  const baseHealth = kind === 'slinger' ? slingerSpec.maxHealth : goblinSpec.maxHealth;
+  const maxHealth = baseHealth * (elite ? eliteSpec.healthMultiplier : 1);
   const enemy: Enemy = {
     id: game.nextEnemyId++,
     x,
@@ -202,6 +214,7 @@ export function spawnGoblin(game: GameState, x: number, y: number, facing: -1 | 
     velocityY: 0,
     facing,
     kind,
+    elite,
     health: maxHealth,
     maxHealth,
     state: 'wander',
@@ -265,7 +278,8 @@ function spawnEnemies(game: GameState): void {
       const y = minY + ((startY + dy) % spanY);
       if (canStand(x, y)) {
         const kind = game.enemies.length < slingerSpec.count ? 'slinger' : 'melee';
-        const g = spawnGoblin(game, x, y, random() < 0.5 ? -1 : 1, kind);
+        const elite = game.enemies.every((enemy) => !enemy.elite) && random() < eliteSpec.initialChance;
+        const g = spawnGoblin(game, x, y, random() < 0.5 ? -1 : 1, kind, elite);
         g.wanderTicks = goblinSpec.wanderMinTicks + Math.floor(random() * (goblinSpec.wanderMaxTicks - goblinSpec.wanderMinTicks + 1));
         return true;
       }
@@ -310,7 +324,8 @@ function tryRespawnGoblin(game: GameState, random: () => number): void {
           hasLineOfSight(game, game.player.x, game.player.y - chestHeight, x, y - goblinSpec.chestHeight)) continue;
       const available = game.enemies.filter(e => e.kind === 'slinger').length < slingerSpec.count;
       const kind = available && random() < slingerSpec.respawnChance ? 'slinger' : 'melee';
-      spawnGoblin(game, x, y, random() < 0.5 ? -1 : 1, kind);
+      const elite = game.enemies.every((enemy) => !enemy.elite) && random() < eliteSpec.respawnChance;
+      spawnGoblin(game, x, y, random() < 0.5 ? -1 : 1, kind, elite);
       return;
     }
   }
@@ -412,15 +427,16 @@ export function buyTalent(game: GameState, id: TalentId): boolean {
 }
 
 /** scatter gold nuggets where an enemy died */
-function dropGold(game: GameState, x: number, y: number, random: () => number): void {
-  const count = goldDrop.minCount + Math.floor(random() * (goldDrop.maxCount - goldDrop.minCount + 1));
+function dropGold(game: GameState, x: number, y: number, elite: boolean, random: () => number): void {
+  const drop = elite ? eliteSpec.gold : goldDrop;
+  const count = drop.minCount + Math.floor(random() * (drop.maxCount - drop.minCount + 1));
   for (let i = 0; i < count; i++) {
     game.nuggets.push({
       x,
       y: y - 8,
       vx: (random() - 0.5) * 1.8,
       vy: -1.1 - random() * 1.1,
-      value: goldDrop.minValue + Math.floor(random() * (goldDrop.maxValue - goldDrop.minValue + 1)),
+      value: Math.round((goldDrop.minValue + Math.floor(random() * (goldDrop.maxValue - goldDrop.minValue + 1))) * (elite ? eliteSpec.gold.valueMultiplier : 1)),
       age: 0,
     });
   }
@@ -664,7 +680,7 @@ function hurtEnemy(game: GameState, enemy: Enemy, amount: number, hitX = enemy.x
     addEffect(game, 'hit', enemy.x, enemy.y - goblinSpec.chestHeight);
     burst(game, enemy.x, enemy.y - goblinSpec.chestHeight, '#7fa34a', 'dirt', 14);
     burst(game, hitX, hitY, '#ffd84a', 'spark', 6);
-    dropGold(game, enemy.x, enemy.y, random);
+    dropGold(game, enemy.x, enemy.y, enemy.elite, random);
   }
 }
 
@@ -864,6 +880,7 @@ function throwStone(game: GameState, enemy: Enemy, dx: number, dy: number): void
   game.enemyStones.push({
     x: enemy.x, y: enemy.y - goblinSpec.chestHeight, age: 0,
     vx: dx / ticks, vy: dy / ticks - slingerSpec.gravity * (ticks + 1) / 2,
+    damage: slingerSpec.damage * (enemy.elite ? eliteSpec.attackMultiplier : 1),
   });
   enemy.attackCooldown = slingerSpec.attackCooldown;
   enemy.attackTicks = goblinSpec.attackAnimTicks;
@@ -883,7 +900,7 @@ function moveEnemyStones(game: GameState): void {
         breakCircle(game, x, y, slingerSpec.radius, slingerSpec.power, false);
       } else if (Math.abs(stone.x - player.x) <= playerBody.halfWidth &&
                  stone.y >= player.y - playerBody.height && stone.y <= player.y) {
-        hurt(game, slingerSpec.damage);
+        hurt(game, stone.damage ?? slingerSpec.damage);
         if (!game.enemyStones.length) return; // respawn cleared all stones
       } else if (inBounds(game, x, y)) {
         continue;
@@ -932,7 +949,7 @@ function stepEnemies(game: GameState, random: () => number): void {
       enemy.state = 'attack';
       if (dx !== 0) enemy.facing = dx < 0 ? -1 : 1;
       if (enemy.attackCooldown <= 0) {
-        hurt(game, goblinSpec.attackDamage);
+        hurt(game, goblinSpec.attackDamage * (enemy.elite ? eliteSpec.attackMultiplier : 1));
         addEffect(game, 'hit', game.player.x, game.player.y - chestHeight);
         enemy.attackCooldown = goblinSpec.attackCooldown;
         enemy.attackTicks = goblinSpec.attackAnimTicks;
@@ -957,7 +974,8 @@ function stepEnemies(game: GameState, random: () => number): void {
     let movedX = false;
     if (moveDir !== 0) {
       enemy.facing = moveDir;
-      const speed = enemy.state === 'chase' ? goblinSpec.chaseSpeed : goblinSpec.wanderSpeed;
+      const baseSpeed = enemy.state === 'chase' ? goblinSpec.chaseSpeed : goblinSpec.wanderSpeed;
+      const speed = baseSpeed * (enemy.elite ? eliteSpec.speedMultiplier : 1);
       const stepX = moveDir * speed * 0.1 * scale;
       for (let up = 0; up <= goblinSpec.stepHeight; up++) {
         if (!rectBlocked(game, enemy.x, enemy.y - up, goblinSpec.halfWidth, goblinSpec.height) &&
