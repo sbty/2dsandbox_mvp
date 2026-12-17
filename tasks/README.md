@@ -88,10 +88,14 @@ PR本文には、少なくとも次の4項目を書いてください。
 | [task-07](task-07-merchant-gun-art.md) | 商人の専用スプライトと銃オーバーレイ素材 | 素材生成（`C:\prj\pixel3d`）＋ゲーム側 `src/render.ts` の商人・銃描画のみ | `feature/merchant-gun-art` |
 | [task-08](task-08-slinger-goblin.md) | 投石ゴブリン（遠距離の敵） | ゲーム側コード（`src/game.ts` / `src/model.ts`、描画は `src/render.ts` の敵描画のみ。`src/fluids.ts` / `src/lab.ts` は触らない） | `feature/slinger-goblin` |
 | [task-09](task-09-smoke-gas.md) | 煙とガス溜まり | 物質シミュレーション（`src/fluids.ts` / `src/lab.ts` 中心。`src/model.ts` / `src/render.ts` は煙の最小限の追随のみ、`src/game.ts` のルールは触らない） | `feature/smoke-gas` |
+| [task-10](task-10-elite-goblin.md) | エリートゴブリン（強い個体と報酬） | ゲーム側コード（`src/game.ts` / `src/model.ts`、描画は `src/render.ts` の敵描画のみ。`src/fluids.ts` / `src/lab.ts` / `src/shop.ts` は触らない） | `feature/elite-goblin` |
+| [task-11](task-11-natural-water.md) | 水の自然発生（水たまりと湧き口） | 物質シミュレーション（`src/fluids.ts` / `src/lab.ts` 中心。`src/model.ts` / `src/game.ts` / `src/render.ts` は湧き口の最小限の追随のみ） | `feature/natural-water` |
 
 task-06 と task-07 は触るファイルが重ならないよう分けてあるので、並行実施してよい。マージ順に依存はない。task-01〜04 と task-06 は実施済みで、経緯の記録として残してある。
 
-task-08 と task-09 も並行実施してよいが、着手条件が違う。task-08 は `src/render.ts` の敵描画を触るため、同じファイルを触る task-07 のマージ後に着手する。task-09 は task-07 のマージを待たずに先行開始してよい。両タスクとも `docs/SPEC.md` と `AGENTS.md` を触るので、その2ファイルのコンフリクトは後にマージする側が解消する。
+task-08 と task-09 も並行実施してよいが、着手条件が違う。task-08 は `src/render.ts` の敵描画を触るため、同じファイルを触る task-07 のマージ後に着手する。task-09 は task-07 のマージを待たずに先行開始してよい。両タスクとも `docs/SPEC.md` と `AGENTS.md` を触るので、その2ファイルのコンフリクトは後にマージする側が解消する。task-08 と task-09 は実施済み（2026-12-16に両方main入り）で、経緯の記録として残してある。
+
+task-10 と task-11 は並行実施してよい。着手条件の先後はなく、どちらも最新の `main` から切る。task-10 は敵まわり（`src/game.ts` / `src/model.ts` / `src/render.ts` の敵描画）、task-11 は物質まわり（`src/fluids.ts` / `src/lab.ts` 中心で、他ファイルは湧き口の最小限の追随のみ）と分けてある。両タスクとも `docs/SPEC.md` と `AGENTS.md` を触るので、その2ファイルのコンフリクトは後にマージする側が解消する。
 
 ## 素材の受け渡し
 
