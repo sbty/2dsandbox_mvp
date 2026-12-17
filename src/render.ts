@@ -585,6 +585,54 @@ function drawEnemies(ctx: CanvasRenderingContext2D, game: GameState, cameraX: nu
   }
 }
 
+/** rock-wall water springs: a damp blue stain hugging neighbouring rock cells, a dark fissure lip, and a swelling water bead */
+function drawSprings(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
+  if (!game.springs || game.springs.length === 0) return;
+  for (const spring of game.springs) {
+    if (!isTerrain(game.world[spring.y]?.[spring.x] ?? 'empty')) continue;
+    const sx = Math.floor(spring.x - cameraX);
+    const sy = Math.floor(spring.y);
+    if (sx < -6 || sx > ctx.canvas.width + 6) continue;
+    const active = spring.remaining > 0;
+    // damp stain only on actual neighbouring terrain cells so it never bleeds into empty air
+    ctx.fillStyle = active ? 'rgba(28, 76, 132, 0.65)' : 'rgba(20, 48, 82, 0.32)';
+    for (let dy = -2; dy <= 2; dy++) {
+      const row = game.world[spring.y + dy];
+      if (!row) continue;
+      for (let dx = -2; dx <= 2; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) > 3) continue;
+        if (isTerrain(row[spring.x + dx] ?? 'empty')) ctx.fillRect(sx + dx, sy + dy, 1, 1);
+      }
+    }
+    // fissure mouth between host rock (sx, sy) and outlet (ox, oy)
+    const ox = Math.floor(spring.outX - cameraX);
+    const oy = Math.floor(spring.outY);
+    ctx.fillStyle = '#091524';
+    ctx.fillRect(sx, sy, 1, 1);
+    if (!active) continue;
+    ctx.fillStyle = '#4e9fe6';
+    if (isTerrain(game.world[spring.y - 1]?.[spring.x] ?? 'empty')) ctx.fillRect(sx, sy - 1, 1, 1);
+    ctx.fillStyle = '#9cd8ff';
+    ctx.fillRect(sx + Math.sign(ox - sx), sy + Math.sign(oy - sy), 1, 1);
+    const phase = (game.tick + spring.x * 17 + spring.y * 7) % 48;
+    if (phase < 32) {
+      // swelling bead at the outlet lip
+      ctx.fillStyle = '#5bb0f0';
+      ctx.fillRect(ox, oy, 1, phase > 16 ? 2 : 1);
+      if (phase > 10) {
+        ctx.fillStyle = '#cbeeff';
+        ctx.fillRect(ox, oy, 1, 1);
+      }
+    } else {
+      const dropOffset = Math.min(3, Math.floor((phase - 32) / 4) + 1);
+      if (game.world[spring.outY + dropOffset]?.[spring.outX] === 'empty') {
+        ctx.fillStyle = '#8ad0ff';
+        ctx.fillRect(ox, oy + dropOffset, 1, 1);
+      }
+    }
+  }
+}
+
 /** gold nuggets: bright unlit gold so they read in the dark, with a soft additive glow and sparkle */
 function drawNuggets(ctx: CanvasRenderingContext2D, game: GameState, cameraX: number): void {
   for (const nugget of game.nuggets) {
@@ -872,6 +920,7 @@ export function render(ctx: CanvasRenderingContext2D, game: GameState, aim?: { x
   ctx.putImageData(image, 0, 0);
   ctx.imageSmoothingEnabled = false;
   drawGlow(ctx, game, cameraX);
+  drawSprings(ctx, game, cameraX);
   drawNuggets(ctx, game, cameraX);
   drawMerchant(ctx, game, cameraX);
   drawEnemies(ctx, game, cameraX);

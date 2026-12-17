@@ -161,8 +161,18 @@ export interface LabSettings {
   density: number;
 }
 
+/** a natural rock fissure that slowly seeps water into an adjacent cavity up to a finite cap */
+export interface WaterSpring {
+  x: number;
+  y: number;
+  outX: number;
+  outY: number;
+  remaining: number;
+}
+
 export interface GameState {
   world: Cell[][];
+  springs: WaterSpring[];
   player: Player;
   enemies: Enemy[];
   nextEnemyId: number;

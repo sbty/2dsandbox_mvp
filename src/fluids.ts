@@ -1,4 +1,4 @@
-import type { Cell } from './model';
+import type { Cell, WaterSpring } from './model';
 
 /** solid ground: what the player stands on and projectiles hit (air, water, gas, fire and smoke are not) */
 export function isTerrain(cell: Cell): boolean {
@@ -47,6 +47,14 @@ export const smokeSpec = {
   fadeChance: 0.006, // chance per tick smoke dissipates back to empty
 } as const;
 
+/** provisional tuning for rock-wall water springs: slow periodic seepage capped per spring */
+export const waterSpringSpec = {
+  intervalTicks: 75, // ticks between emission checks (~1.25s at 60fps)
+  emitChance: 0.65, // chance to emit 1 water cell on a check (~1 cell every ~1.9s on average)
+  maxOutput: 220, // total water cells one spring can ever emit before drying up
+  phaseStride: 19, // tick offset per spring index so multiple springs drip out of phase
+} as const;
+
 let moved = new Uint32Array(0);
 
 function swapCells(world: Cell[][], width: number, mark: number, x: number, y: number, nx: number, ny: number): void {
@@ -60,7 +68,7 @@ function swapCells(world: Cell[][], width: number, mark: number, x: number, y: n
 /** one falling-sand step: sand falls and piles, water falls and levels out, gas rises and spreads under ceilings,
  * fire spreads through gas (and slowly through roots), rises a little, burns out (sometimes into smoke), and is put out by water.
  * Each cell moves at most once per tick; the scan direction alternates so nothing drifts to one side. */
-export function stepFluids(world: Cell[][], tick: number, random: () => number = Math.random): FluidEvents {
+export function stepFluids(world: Cell[][], tick: number, random: () => number = Math.random, springs?: WaterSpring[]): FluidEvents {
   const height = world.length;
   const width = world[0].length;
   const maxX = width - 1;
@@ -73,23 +81,32 @@ export function stepFluids(world: Cell[][], tick: number, random: () => number =
   // falling things, bottom row first
   for (let y = height - 2; y > 0; y--) {
     const row = world[y];
+    const downRow = world[y + 1];
     const rowOffset = y * width;
     for (let i = 1; i < maxX; i++) {
       const x = leftToRight ? i : maxX - i;
       const cell = row[x];
       if ((cell !== 'sand' && cell !== 'water') || moved[rowOffset + x] === mark) continue;
       const canEnter = cell === 'sand' ? sandCanEnter : waterCanEnter;
-      if (y + 1 < maxY && canEnter(world[y + 1][x])) {
+      if (y + 1 < maxY && canEnter(downRow[x])) {
         const fall = y + 2 < maxY && canEnter(world[y + 2][x]) ? 2 : 1; // free fall: two cells per tick
         swapCells(world, width, mark, x, y, x, y + fall);
         continue;
       }
-      const d = random() < 0.5 ? -1 : 1;
-      const xd = x + d;
-      const xnd = x - d;
-      if (y + 1 < maxY && xd > 0 && xd < maxX && canEnter(world[y + 1][xd])) { swapCells(world, width, mark, x, y, xd, y + 1); continue; }
-      if (y + 1 < maxY && xnd > 0 && xnd < maxX && canEnter(world[y + 1][xnd])) { swapCells(world, width, mark, x, y, xnd, y + 1); continue; }
+      if (y + 1 < maxY) {
+        const leftDiag = x > 1 && canEnter(downRow[x - 1]);
+        const rightDiag = x < maxX - 1 && canEnter(downRow[x + 1]);
+        if (leftDiag || rightDiag) {
+          const dx = leftDiag && rightDiag ? (random() < 0.5 ? -1 : 1) : leftDiag ? -1 : 1;
+          swapCells(world, width, mark, x, y, x + dx, y + 1);
+          continue;
+        }
+      }
       if (cell === 'water') {
+        const leftOpen = x > 1 && waterCanEnter(row[x - 1]);
+        const rightOpen = x < maxX - 1 && waterCanEnter(row[x + 1]);
+        if (!leftOpen && !rightOpen) continue;
+        const d = leftOpen && rightOpen ? (random() < 0.5 ? -1 : 1) : leftOpen ? -1 : 1;
         // look both ways; flow towards a drop (a free cell below) if there is one, else as far as it can
         let reachA = 0;
         let dropA = false;
@@ -97,7 +114,7 @@ export function stepFluids(world: Cell[][], tick: number, random: () => number =
           const tx = x + d * (reachA + 1);
           if (tx <= 0 || tx >= maxX || !waterCanEnter(row[tx])) break;
           reachA++;
-          if (y + 1 < maxY && waterCanEnter(world[y + 1][tx])) { dropA = true; break; }
+          if (y + 1 < maxY && waterCanEnter(downRow[tx])) { dropA = true; break; }
         }
         let reachB = 0;
         let dropB = false;
@@ -105,7 +122,7 @@ export function stepFluids(world: Cell[][], tick: number, random: () => number =
           const tx = x - d * (reachB + 1);
           if (tx <= 0 || tx >= maxX || !waterCanEnter(row[tx])) break;
           reachB++;
-          if (y + 1 < maxY && waterCanEnter(world[y + 1][tx])) { dropB = true; break; }
+          if (y + 1 < maxY && waterCanEnter(downRow[tx])) { dropB = true; break; }
         }
         const useA = dropA || (!dropB && reachA >= reachB);
         const dir = useA ? d : -d;
@@ -164,6 +181,23 @@ export function stepFluids(world: Cell[][], tick: number, random: () => number =
         continue;
       }
       if (y > 1 && gasCanEnter(world[y - 1][x]) && random() < 0.3) swapCells(world, width, mark, x, y, x, y - 1);
+    }
+  }
+
+  if (springs && springs.length > 0) {
+    for (let i = 0; i < springs.length; i++) {
+      const spring = springs[i];
+      if (spring.remaining <= 0) continue;
+      if (!isTerrain(world[spring.y]?.[spring.x] ?? 'empty')) {
+        spring.remaining = 0;
+        continue;
+      }
+      if ((tick + i * waterSpringSpec.phaseStride) % waterSpringSpec.intervalTicks !== 0) continue;
+      if (spring.outX <= 0 || spring.outX >= maxX || spring.outY <= 0 || spring.outY >= maxY) continue;
+      if (world[spring.outY][spring.outX] !== 'empty') continue;
+      if (random() >= waterSpringSpec.emitChance) continue;
+      world[spring.outY][spring.outX] = 'water';
+      spring.remaining -= 1;
     }
   }
   return events;
